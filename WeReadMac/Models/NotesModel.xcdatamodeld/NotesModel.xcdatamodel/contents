@@ -26,6 +26,8 @@
         <attribute name="capturedAt" attributeType="Date" usesScalarValueType="NO"/>
         <attribute name="rawPayload" optional="YES" attributeType="String"/>
         <attribute name="serverDeleted" attributeType="Boolean" defaultValueString="NO" usesScalarValueType="YES"/>
+        <attribute name="colorStyle" optional="YES" attributeType="Integer 16" usesScalarValueType="NO"/>
+        <attribute name="styleRaw" optional="YES" attributeType="Integer 16" usesScalarValueType="NO"/>
         <relationship name="book" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="Book" inverseName="highlights" inverseEntity="Book"/>
         <uniquenessConstraints>
             <uniquenessConstraint>

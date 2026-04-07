@@ -35,6 +35,7 @@
 		D106A1B2C3D4E5F6A7B8C9D0 /* NotesDeleteServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E106A1B2C3D4E5F6A7B8C9D0; };
 		AA01B100000000000000B100 /* ReaderState.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA01A100000000000000A100; };
 		AA02B200000000000000B200 /* BrowseNotesFloatingButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA02A200000000000000A200; };
+		AA03B300000000000000B300 /* HighlightColorPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA03A300000000000000A300; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -77,6 +78,7 @@
 		672FD8412B9B4FBF81C023AE /* NotesListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesListView.swift; sourceTree = "<group>"; };
 		AA01A100000000000000A100 /* ReaderState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReaderState.swift; sourceTree = "<group>"; };
 		AA02A200000000000000A200 /* BrowseNotesFloatingButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowseNotesFloatingButton.swift; sourceTree = "<group>"; };
+		AA03A300000000000000A300 /* HighlightColorPalette.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighlightColorPalette.swift; sourceTree = "<group>"; };
 		1368D7B4513945868D2CF61F /* intercept.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = intercept.js; sourceTree = "<group>"; };
 		F0B6516A32F24B928EF2CE4B /* NotesModel.xcdatamodeld */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodeld; name = NotesModel.xcdatamodeld; path = NotesModel.xcdatamodeld; sourceTree = "<group>"; };
 		455DA9238F024AB591310AFD /* NotesStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesStoreTests.swift; sourceTree = "<group>"; };
@@ -196,7 +198,7 @@
 		4250CE2DD652443FAB6E8254 /* Views */ = {
 			isa = PBXGroup;
 			children = (
-				A49F22FA23874787B9A02595, 672FD8412B9B4FBF81C023AE, AA01A100000000000000A100, AA02A200000000000000A200,
+				A49F22FA23874787B9A02595, 672FD8412B9B4FBF81C023AE, AA01A100000000000000A100, AA02A200000000000000A200, AA03A300000000000000A300,
 			);
 			path = Views;
 			sourceTree = "<group>";
@@ -328,6 +330,7 @@
 				D006A1B2C3D4E5F6A7B8C9D0,
 				AA01B100000000000000B100,
 				AA02B200000000000000B200,
+				AA03B300000000000000B300,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

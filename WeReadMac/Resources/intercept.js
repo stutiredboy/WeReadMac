@@ -27,6 +27,14 @@
             if (method === 'DELETE' || lowerUrl.indexOf('delete') !== -1 || lowerUrl.indexOf('remove') !== -1) {
                 return 'deleteHighlight';
             }
+            // updateBookmark only carries bookmarkId + style/colorStyle (no markText)
+            if (lowerUrl.indexOf('updatebookmark') !== -1) {
+                return 'updateHighlight';
+            }
+            if (body && typeof body === 'object' && body.bookmarkId && !body.markText &&
+                (body.colorStyle !== undefined || body.style !== undefined)) {
+                return 'updateHighlight';
+            }
             return 'highlight';
         }
 

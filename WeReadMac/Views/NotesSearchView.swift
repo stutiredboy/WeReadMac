@@ -99,9 +99,7 @@ struct HighlightRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(highlight.text ?? "")
-                .lineLimit(3)
-                .textSelection(.enabled)
+            highlightText
             HStack {
                 highlightTypeBadge
                 if let chapter = highlight.chapterTitle {
@@ -127,6 +125,34 @@ struct HighlightRow: View {
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var highlightText: some View {
+        let raw = highlight.text ?? ""
+        let colorStyleValue = highlight.colorStyle?.int16Value
+        let color = HighlightColorPalette.color(forColorStyle: colorStyleValue)
+        let type = highlight.highlightType
+        // marker → background; straight/wavy → foreground; nil color → default appearance.
+        if type == "marker", let color {
+            Text(raw)
+                .lineLimit(3)
+                .textSelection(.enabled)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(color.opacity(0.5))
+                .cornerRadius(3)
+        } else if (type == "straight" || type == "wavy"), let color {
+            Text(raw)
+                .lineLimit(3)
+                .textSelection(.enabled)
+                .foregroundColor(color)
+        } else {
+            // Historical notes without colorStyle: keep default appearance (US2).
+            Text(raw)
+                .lineLimit(3)
+                .textSelection(.enabled)
+        }
     }
 
     private var highlightTypeBadge: some View {
