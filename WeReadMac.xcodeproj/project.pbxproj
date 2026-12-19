@@ -10,9 +10,11 @@
 		952E470983064153819C7FD4 /* WeReadMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4356200A9E3C4B9B8ACF0C59; };
 		5AF7A602D15447E1B5B95944 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4E0A7785B5D4D1D962FE541; };
 		0BC041EA2E2D4A7E935D3DC1 /* WebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F059D6498A64135AF78FC10; };
+		ACACA04CF0F74FF7834E618F /* NetworkErrorPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB63FDC6E1A74410A99CE283; };
 		FCCE58BD8A0E447D97258C08 /* NavigationPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 367668E9714C410FB2CF438D; };
 		F8FBEECC0B714DAAA86103EC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 02268A007AC34C34A57787CB; };
 		4EC6CE69C80143AEB3CF4FB8 /* NavigationPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D209E5EFB6D481F9BC1F882; };
+		D9CF292209DE45549B9FA057 /* WebViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A86E0DD5DA844802836FBC9F; };
 		5DE17E52BB6E47D5AD8643D6 /* LaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D1EFB100714DE1AA79E80F; };
 		045D2452928A4AE2AF6A31DC /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5547868788C46C59F7539B5; };
 		A1B2C3D4E5F647A8B9C0D1E2 /* Credits.html in Resources */ = {isa = PBXBuildFile; fileRef = F1E2D3C4B5A64789B0C1D2E3; };
@@ -65,11 +67,13 @@
 		4356200A9E3C4B9B8ACF0C59 /* WeReadMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeReadMacApp.swift; sourceTree = "<group>"; };
 		A4E0A7785B5D4D1D962FE541 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		0F059D6498A64135AF78FC10 /* WebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebView.swift; sourceTree = "<group>"; };
+		EB63FDC6E1A74410A99CE283 /* NetworkErrorPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkErrorPage.swift; sourceTree = "<group>"; };
 		367668E9714C410FB2CF438D /* NavigationPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationPolicy.swift; sourceTree = "<group>"; };
 		0E436B7A772A447B8350B40D /* WeReadMac.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WeReadMac.entitlements; sourceTree = "<group>"; };
 		02268A007AC34C34A57787CB /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		6BE863A02CB040D091AE5B4E /* WeReadMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WeReadMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		6D209E5EFB6D481F9BC1F882 /* NavigationPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationPolicyTests.swift; sourceTree = "<group>"; };
+		A86E0DD5DA844802836FBC9F /* WebViewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewTests.swift; sourceTree = "<group>"; };
 		740803C3677048F48809DDFE /* WeReadMacUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = WeReadMacUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		C4D1EFB100714DE1AA79E80F /* LaunchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchTests.swift; sourceTree = "<group>"; };
 		C5547868788C46C59F7539B5 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
@@ -142,6 +146,7 @@
 				4356200A9E3C4B9B8ACF0C59,
 				A4E0A7785B5D4D1D962FE541,
 				0F059D6498A64135AF78FC10,
+				EB63FDC6E1A74410A99CE283,
 				367668E9714C410FB2CF438D,
 				C5547868788C46C59F7539B5,
 				0E436B7A772A447B8350B40D,
@@ -159,6 +164,7 @@
 			isa = PBXGroup;
 			children = (
 				6D209E5EFB6D481F9BC1F882,
+				A86E0DD5DA844802836FBC9F,
 				455DA9238F024AB591310AFD,
 				C53C837301AE45AA96175D98,
 				D216AD3883BB4717AF355DCA,
@@ -332,6 +338,7 @@
 				952E470983064153819C7FD4,
 				5AF7A602D15447E1B5B95944,
 				0BC041EA2E2D4A7E935D3DC1,
+				ACACA04CF0F74FF7834E618F,
 				FCCE58BD8A0E447D97258C08,
 				045D2452928A4AE2AF6A31DC,
 				777EABFFD78043B5B7AC06A0,
@@ -357,6 +364,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				4EC6CE69C80143AEB3CF4FB8,
+				D9CF292209DE45549B9FA057,
 				AAB19439B05547FEB2B58AE2,
 				F48E1D7C0C744C64B26480BF,
 				52555D6A8BD747C5AFD92D96,

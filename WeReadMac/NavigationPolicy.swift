@@ -1,5 +1,7 @@
 import Foundation
 
+let weReadHomeURL = URL(string: "https://weread.qq.com")!
+
 enum NavigationPolicy {
     case allow
     case external

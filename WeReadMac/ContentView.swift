@@ -6,7 +6,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            WebView(url: URL(string: "https://weread.qq.com")!, readerState: readerState)
+            WebView(url: weReadHomeURL, readerState: readerState)
                 .frame(minWidth: 800, minHeight: 600)
 
             if readerState.isReaderView {

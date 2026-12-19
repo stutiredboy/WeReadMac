@@ -1,19 +1,42 @@
 import SwiftUI
 import WebKit
 
+@MainActor
 final class WebViewHolder {
     static let shared = WebViewHolder()
-    weak var webView: WKWebView?
-    private init() {}
+    private let webViews = NSHashTable<WKWebView>.weakObjects()
+
+    var webView: WKWebView? {
+        let views = webViews.allObjects
+        if let active = views.first(where: { $0.window?.isKeyWindow == true }) {
+            return active
+        }
+        // The notes window can be key. Prefer the frontmost remaining reader.
+        for window in NSApp.orderedWindows {
+            if let reader = views.first(where: { $0.window === window }) {
+                return reader
+            }
+        }
+        return views.first
+    }
+
+    func register(_ webView: WKWebView) {
+        webViews.add(webView)
+    }
+
+    func unregister(_ webView: WKWebView) {
+        webViews.remove(webView)
+    }
 }
 
 struct WebView: NSViewRepresentable {
     let url: URL
     let readerState: ReaderState
 
-    func makeNSView(context: Context) -> WKWebView {
+    static func makeConfiguration() -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
+        configuration.applicationNameForUserAgent = UserAgentSettings.applicationName
 
         // Inject JavaScript interceptor for notes capture
         let contentController = configuration.userContentController
@@ -26,34 +49,24 @@ struct WebView: NSViewRepresentable {
             )
             contentController.addUserScript(userScript)
         }
+        return configuration
+    }
 
+    func makeNSView(context: Context) -> WKWebView {
+        let configuration = Self.makeConfiguration()
         let captureHandler = NotesCaptureHandler(captureService: .shared, readerState: readerState)
-        contentController.add(captureHandler, name: "notesCapture")
+        configuration.userContentController.add(captureHandler, name: "notesCapture")
         context.coordinator.captureHandler = captureHandler
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
+        context.coordinator.attach(to: webView)
         webView.allowsBackForwardNavigationGestures = true
-
-        let customUA = UserDefaults.standard.string(forKey: "customUserAgent") ?? ""
-        if customUA.isEmpty {
-            if let defaultUA = webView.value(forKey: "userAgent") as? String {
-                webView.customUserAgent = defaultUA + " WeReadMac/1.0"
-            }
-        } else {
-            webView.customUserAgent = customUA
-        }
-
         webView.load(URLRequest(url: url))
 
         // Set window frame autosave name once the view is in the window
-        DispatchQueue.main.async {
-            webView.window?.setFrameAutosaveName("WeReadMainWindow")
+        DispatchQueue.main.async { [weak webView] in
+            webView?.window?.setFrameAutosaveName("WeReadMainWindow")
         }
-
-        context.coordinator.webView = webView
-        context.coordinator.observeNavigationCommands()
 
         context.coordinator.urlObservation = webView.observe(\.url, options: [.initial]) { [readerState] wv, _ in
             let current = wv.url
@@ -62,7 +75,6 @@ struct WebView: NSViewRepresentable {
             }
         }
 
-        WebViewHolder.shared.webView = webView
         return webView
     }
 
@@ -73,6 +85,11 @@ struct WebView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: Coordinator) {
+        NotificationCenter.default.removeObserver(coordinator)
+        WebViewHolder.shared.unregister(nsView)
+        nsView.navigationDelegate = nil
+        nsView.uiDelegate = nil
+        coordinator.webView = nil
         nsView.configuration.userContentController.removeScriptMessageHandler(forName: "notesCapture")
         nsView.configuration.userContentController.removeAllUserScripts()
         coordinator.captureHandler = nil
@@ -80,10 +97,35 @@ struct WebView: NSViewRepresentable {
         coordinator.urlObservation = nil
     }
 
-    class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        private let defaults: UserDefaults
         weak var webView: WKWebView?
         var captureHandler: NotesCaptureHandler?
         var urlObservation: NSKeyValueObservation?
+
+        init(defaults: UserDefaults = .standard) {
+            self.defaults = defaults
+            super.init()
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        func attach(to webView: WKWebView) {
+            self.webView = webView
+            webView.navigationDelegate = self
+            webView.uiDelegate = self
+            webView.customUserAgent = customUserAgent
+            WebViewHolder.shared.register(webView)
+            observeNavigationCommands()
+        }
+
+        private var customUserAgent: String? {
+            let value = defaults.string(forKey: UserAgentSettings.key) ?? ""
+            return value.isEmpty ? nil : value
+        }
 
         // MARK: - WKNavigationDelegate
 
@@ -117,14 +159,7 @@ struct WebView: NSViewRepresentable {
                 return
             }
 
-            let html = """
-                <html><body style="font-family: -apple-system; text-align: center; padding-top: 100px; color: #666;">
-                <h2>无法连接到微信读书</h2>
-                <p>\(nsError.localizedDescription)</p>
-                <p><a href="https://weread.qq.com" style="color: #1890ff;">点击重试</a></p>
-                </body></html>
-                """
-            webView.loadHTMLString(html, baseURL: nil)
+            webView.loadHTMLString(networkErrorHTML(for: nsError), baseURL: nil)
         }
 
         // MARK: - WKUIDelegate
@@ -135,8 +170,11 @@ struct WebView: NSViewRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
-            // Handle window.open() by loading in the current WebView
-            if let url = navigationAction.request.url {
+            guard let url = navigationAction.request.url else { return nil }
+            switch evaluateNavigationPolicy(for: url) {
+            case .external:
+                NSWorkspace.shared.open(url)
+            case .allow:
                 webView.load(URLRequest(url: url))
             }
             return nil
@@ -189,7 +227,7 @@ struct WebView: NSViewRepresentable {
 
         // MARK: - Navigation Commands
 
-        func observeNavigationCommands() {
+        private func observeNavigationCommands() {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(reload),
                 name: .webViewReload, object: nil
@@ -209,28 +247,24 @@ struct WebView: NSViewRepresentable {
         }
 
         @objc func reload() {
-            webView?.reload()
+            guard let webView, webView.window?.isKeyWindow == true else { return }
+            webView.reload()
         }
 
         @objc func goBack() {
-            webView?.goBack()
+            guard let webView, webView.window?.isKeyWindow == true else { return }
+            webView.goBack()
         }
 
         @objc func goForward() {
-            webView?.goForward()
+            guard let webView, webView.window?.isKeyWindow == true else { return }
+            webView.goForward()
         }
 
         @objc func handleUserAgentChanged() {
-            let customUA = UserDefaults.standard.string(forKey: "customUserAgent") ?? ""
-            if customUA.isEmpty {
-                if let defaultUA = webView?.value(forKey: "userAgent") as? String {
-                    let base = defaultUA.replacingOccurrences(of: " WeReadMac/1.0", with: "")
-                    webView?.customUserAgent = base + " WeReadMac/1.0"
-                }
-            } else {
-                webView?.customUserAgent = customUA
-            }
-            webView?.reload()
+            guard let webView else { return }
+            webView.customUserAgent = customUserAgent
+            webView.reload()
         }
     }
 }

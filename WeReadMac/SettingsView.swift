@@ -1,11 +1,24 @@
 import SwiftUI
 
+enum UserAgentSettings {
+    static let key = "customUserAgent"
+    static let applicationName = "WeReadMac/1.0"
+}
+
 struct SettingsView: View {
-    @AppStorage("customUserAgent") private var customUserAgent: String = ""
+    @AppStorage(UserAgentSettings.key) private var customUserAgent = ""
     @State private var editingUA: String = ""
     @State private var showingResetAlert = false
 
-    static let defaultUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15 WeReadMac/1.0"
+    private var trimmedUA: String {
+        editingUA.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func applyUserAgent(_ value: String) {
+        editingUA = value
+        customUserAgent = value
+        NotificationCenter.default.post(name: .userAgentChanged, object: nil)
+    }
 
     var body: some View {
         Form {
@@ -14,7 +27,7 @@ struct SettingsView: View {
                     Text("自定义 User-Agent")
                         .font(.headline)
 
-                    Text("设置浏览器 User-Agent 字符串。留空则使用默认值。修改后需要重启应用或刷新页面 (Cmd+R) 生效。")
+                    Text("留空则使用默认值。保存或恢复默认后，所有微信读书窗口都会自动刷新页面。")
                         .font(.caption)
                         .foregroundColor(.secondary)
 
@@ -30,25 +43,24 @@ struct SettingsView: View {
                         .alert("确认恢复默认 User-Agent？", isPresented: $showingResetAlert) {
                             Button("取消", role: .cancel) {}
                             Button("恢复") {
-                                editingUA = ""
-                                customUserAgent = ""
+                                applyUserAgent("")
                             }
                         }
 
                         Spacer()
 
                         Button("保存") {
-                            customUserAgent = editingUA.trimmingCharacters(in: .whitespacesAndNewlines)
-                            NotificationCenter.default.post(name: .userAgentChanged, object: nil)
+                            applyUserAgent(trimmedUA)
                         }
+                        .disabled(trimmedUA == customUserAgent)
                         .keyboardShortcut(.return, modifiers: .command)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("当前默认 User-Agent：")
+                        Text("默认 User-Agent")
                             .font(.caption)
                             .foregroundColor(.secondary)
-                        Text(Self.defaultUserAgent)
+                        Text("系统 WebKit 默认 UA + \(UserAgentSettings.applicationName)")
                             .font(.system(.caption, design: .monospaced))
                             .foregroundColor(.secondary)
                             .textSelection(.enabled)
