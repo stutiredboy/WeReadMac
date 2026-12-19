@@ -27,8 +27,7 @@ struct WebView: NSViewRepresentable {
             contentController.addUserScript(userScript)
         }
 
-        let captureService = NotesCaptureService()
-        let captureHandler = NotesCaptureHandler(captureService: captureService)
+        let captureHandler = NotesCaptureHandler(captureService: .shared)
         contentController.add(captureHandler, name: "notesCapture")
         context.coordinator.captureHandler = captureHandler
 

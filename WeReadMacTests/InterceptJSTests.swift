@@ -1,4 +1,6 @@
 import XCTest
+import CoreData
+import WebKit
 @testable import WeReadMac
 
 final class InterceptJSTests: XCTestCase {
@@ -24,5 +26,231 @@ final class InterceptJSTests: XCTestCase {
             XCTAssertFalse(content?.isEmpty ?? true)
             XCTAssertTrue(content?.contains("notesCapture") ?? false, "intercept.js should reference notesCapture message handler")
         }
+    }
+
+    // Run the bundled interceptor with WebKit's Request, Response and TextDecoder.
+    // Only the transports and the native message sink are replaced. No network access.
+    @MainActor
+    private func runInterceptor(_ scenario: String) async throws -> [String] {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "intercept", withExtension: "js"))
+        let source = try String(contentsOf: url, encoding: .utf8)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let result = try await webView.callAsyncJavaScript("""
+            const messages = [];
+            const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+            const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
+            const post = body => ({ method: 'POST', body: JSON.stringify(body) });
+            let respond = async () => json({});
+            const window = {
+                location: new URL('https://weread.qq.com/web/reader/test'),
+                fetch: (...args) => respond(...args),
+                webkit: { messageHandlers: { notesCapture: { postMessage: m => messages.push(m) } } }
+            };
+            class XMLHttpRequest extends EventTarget {
+                open() {}
+                send() {}
+                start(url, body, method = 'POST') {
+                    this.open(method, url);
+                    this.send(JSON.stringify(body));
+                }
+                finish(status, data, asJSON = false) {
+                    this.status = status;
+                    this.responseType = asJSON ? 'json' : '';
+                    this.response = data;
+                    this.responseText = asJSON ? '' : JSON.stringify(data);
+                    this.dispatchEvent(new Event('load'));
+                }
+            }
+            \(source)
+            \(scenario)
+            """, arguments: [:], in: nil, contentWorld: .page)
+        return try XCTUnwrap(result as? [String])
+    }
+
+    @MainActor
+    func testFetchConfirmsAddAndReadsRequestWithoutConsumingPageStreams() async throws {
+        let result = try await runInterceptor("""
+            let resolveAdd;
+            respond = () => new Promise(resolve => { resolveAdd = resolve; });
+            const add = window.fetch('/web/book/addBookmark', post({
+                bookId: 'book', markText: '5L2g5aW9', style: 1, colorStyle: 2
+            }));
+            const before = messages.length;
+            respond = async () => json({});
+            resolveAdd(json({ bookmark: { bookmarkId: 'real-id' } }, 201));
+            const page = await (await add).json();
+            await tick();
+
+            let requestColor;
+            respond = async input => {
+                requestColor = (await input.json()).colorStyle;
+                return json({ errCode: '0' });
+            };
+            const request = new Request('https://weread.qq.com/web/book/updateBookmark',
+                post({ bookmarkId: 'real-id', colorStyle: 5, style: 0 }));
+            await window.fetch(request);
+            await tick();
+            return [String(before), page.bookmark.bookmarkId, String(requestColor),
+                ...messages.map(m => [m.type, m.method, m.body.bookmarkId, m.body.markText,
+                    m.body.style, m.body.colorStyle].join('/'))];
+            """)
+        XCTAssertEqual(result, ["0", "real-id", "5", "highlight/POST/real-id/你好/1/2", "updateHighlight/POST/real-id//0/5"])
+    }
+
+    @MainActor
+    func testFetchRejectsHTTPBusinessNetworkAndNonJSONFailures() async throws {
+        let result = try await runInterceptor("""
+            const update = () => window.fetch('/web/book/updateBookmark', post({ bookmarkId: 'h', colorStyle: 3 }));
+            for (const reply of [json({}, 503), json({ errcode: -1 }), json({ errCode: '7' }), new Response('<html>')]) {
+                respond = async () => reply;
+                await update();
+            }
+            respond = async () => json({ errcode: 0, errCode: 1 });
+            await window.fetch('/web/book/addBookmark', post({ bookId: 'book', markText: 'x' }));
+            respond = async () => { throw new Error('offline'); };
+            const error = await update().then(() => 'unexpected success', e => e.message);
+            await tick();
+            return [error, ...messages.map(m => m.type)];
+            """)
+        XCTAssertEqual(result, ["offline"])
+    }
+
+    @MainActor
+    func testXHRRequiresConfirmationAndExplicitDeletion() async throws {
+        let result = try await runInterceptor("""
+            const xhr = new XMLHttpRequest();
+            const update = () => xhr.start('/web/book/updateBookmark', { bookmarkId: 'h', style: 0 });
+            update();
+            xhr.dispatchEvent(new Event('error'));
+            update();
+            xhr.finish(403, {});
+            update();
+            xhr.finish(200, { errCode: 1 }, true);
+            for (const url of ['/web/book/lookup', '/web/book/lookup?next=remove', '//example.org/removeBookmark']) {
+                xhr.start(url, { bookmarkId: 'h' });
+                xhr.finish(200, {});
+            }
+            xhr.start('/web/book/removeBookmark', { bookmarkId: 'failed' });
+            xhr.finish(200, { errcode: '2' });
+            update();
+            const before = messages.length;
+            xhr.finish(200, { errcode: 0 }, true);
+            xhr.start('/web/book/addBookmark', { bookId: 'b', markText: 'text' });
+            xhr.finish(200, { bookmark: { bookmarkId: 'added' } });
+            xhr.start('/web/book/removeBookmark', { bookmarkId: 'removed' });
+            xhr.finish(200, {});
+            xhr.start('/web/book/mark', { bookmarkId: 'deleted' }, 'DELETE');
+            xhr.finish(204, null);
+            return [String(before), ...messages.map(m => m.type + '/' + m.body.bookmarkId)];
+            """)
+        XCTAssertEqual(result, ["0", "updateHighlight/h", "highlight/added", "deleteHighlight/removed", "deleteHighlight/deleted"])
+    }
+
+    @MainActor
+    func testDecodeOnceAndPreserveUnalignedInvalidOrControlText() async throws {
+        let result = try await runInterceptor("""
+            const xhr = new XMLHttpRequest();
+            for (const markText of ['5L2g5aW9', btoa('YWJjZGVm'), 'YWJjZGVmZw', 'wygxMjM=', 'YWJjAA==', 'var i = 0;']) {
+                xhr.start('/web/book/addBookmark', { bookId: 'b', markText });
+                xhr.finish(200, {});
+            }
+            xhr.start('/web/review/add', { bookId: 'b', content: btoa('YWJjZGVm') });
+            xhr.finish(200, { reviewId: 'review' });
+            return messages.map(m => [m.type, m.body.markText || m.body.content, m.body.reviewId].join('/'));
+            """)
+        XCTAssertEqual(result, [
+            "highlight/你好/", "highlight/YWJjZGVm/", "highlight/YWJjZGVmZw/", "highlight/wygxMjM=/",
+            "highlight/YWJjAA==/", "highlight/var i = 0;/", "thought/YWJjZGVm/", "thoughtReviewId/YWJjZGVm/review"
+        ])
+    }
+
+    @MainActor
+    func testConsecutiveBookmarkListsForwardRemovalOnlyDeltasAndPlaintext() async throws {
+        let result = try await runInterceptor("""
+            const url = '/web/book/bookmarklist?bookId=b';
+            const xhr = new XMLHttpRequest();
+            xhr.open('GET', url);
+            xhr.send();
+            xhr.finish(200, { updated: [{ bookId: 'b', bookmarkId: 'id', markText: 'YWJjZGVm' }] });
+            respond = async () => json({ removed: ['id'] });
+            await window.fetch(url);
+            await tick();
+            return messages.map(m => m.type + '/' + (m.body.removed ? m.body.removed[0] : m.body.updated[0].markText));
+            """)
+        XCTAssertEqual(result, ["bookmarkList/YWJjZGVm", "bookmarkList/id"])
+    }
+
+    @MainActor
+    func testBookAndChapterMetadataRetryUntilUsable() async throws {
+        let result = try await runInterceptor("""
+            let books = 0, chapters = 0;
+            respond = async url => {
+                if (url.includes('/info?')) {
+                    books++;
+                    if (books === 1) return json({ errcode: 1, title: 'error' });
+                    if (books === 2) return json({ author: 'no title' });
+                    return json({ title: 'Title' });
+                }
+                chapters++;
+                if (chapters === 1) return json({ errCode: 1 });
+                if (chapters === 2) return json({ data: [{ updated: [] }] });
+                return json({ data: [{ updated: [{ chapterUid: 7, title: 'Chapter' }] }] });
+            };
+            for (let n = 0; n < 4; n++) {
+                const xhr = new XMLHttpRequest();
+                xhr.start('/web/book/addBookmark', { bookId: 'b', chapterUid: 7, markText: 'text' });
+                xhr.finish(200, {});
+                await tick();
+            }
+            return [String(books), String(chapters), ...messages.map(m => m.type), messages.at(-1).body.chapterTitle];
+            """)
+        XCTAssertEqual(result.prefix(5), ["3", "3", "highlight", "highlight", "highlight"])
+        XCTAssertEqual(result.dropFirst(5).prefix(2).sorted(), ["bookInfo", "chapterInfos"])
+        XCTAssertEqual(result.suffix(2), ["highlight", "Chapter"])
+    }
+
+    @MainActor
+    func testWebKitBridgeSavesConfirmedHighlightAndMetadataInOrder() async throws {
+        let store = NotesStore(inMemory: true)
+        let service = NotesCaptureService(store: store)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.userContentController.add(NotesCaptureHandler(captureService: service), name: "notesCapture")
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "intercept", withExtension: "js"))
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        let coordinator = store.container.persistentStoreCoordinator
+        let saved = expectation(forNotification: .NSManagedObjectContextDidSave, object: nil) { notification in
+            (notification.object as? NSManagedObjectContext)?.persistentStoreCoordinator === coordinator
+        }
+        saved.expectedFulfillmentCount = 3 // highlight, bookInfo, chapterInfos
+
+        // Only replace the network. Use the page's real WebKit message bridge.
+        _ = try await webView.callAsyncJavaScript("""
+            window.fetch = async url => {
+                const data = url.includes('chapterInfos') ? { data: [{ updated: [{ chapterUid: 7, title: 'Chapter' }] }] }
+                    : url.includes('/info?') ? { title: 'Title' } : { bookmark: { bookmarkId: 'server-id' } };
+                return new Response(JSON.stringify(data));
+            };
+            \(source)
+            await window.fetch('https://weread.qq.com/web/book/addBookmark', {
+                method: 'POST',
+                body: JSON.stringify({ bookId: 'book', chapterUid: 7, range: '0-8',
+                    markText: btoa('YWJjZGVm'), style: 2, colorStyle: 3 })
+            });
+            """, arguments: [:], in: nil, contentWorld: .page)
+        await fulfillment(of: [saved], timeout: 5)
+        let highlights = try store.viewContext.fetch(Highlight.fetchRequest())
+        XCTAssertEqual(highlights.count, 1)
+        let h = try XCTUnwrap(highlights.first)
+        XCTAssertEqual(h.highlightId, "server-id")
+        XCTAssertEqual(h.text, "YWJjZGVm")
+        XCTAssertEqual(h.styleRaw?.int16Value, 2)
+        XCTAssertEqual(h.colorStyle?.int16Value, 3)
+        XCTAssertEqual(h.book?.title, "Title")
+        XCTAssertEqual(h.chapterTitle, "Chapter")
     }
 }

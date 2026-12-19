@@ -81,6 +81,8 @@ final class BookmarkListSyncTests: XCTestCase {
             XCTAssertNotNil(h1)
             XCTAssertEqual(h1?.text, "他仰首看去，天边时不时有几道遁光闪过", "markText should be stored as plaintext, not base64 decoded")
             XCTAssertEqual(h1?.highlightType, "marker", "style 1 should map to marker")
+            XCTAssertEqual(h1?.styleRaw?.int16Value, 1)
+            XCTAssertEqual(h1?.colorStyle?.int16Value, 5)
             XCTAssertEqual(h1?.chapterUid, "373")
             XCTAssertEqual(h1?.chapterTitle, "再改颜容入瑶阴", "chapterName should map to chapterTitle")
             XCTAssertEqual(h1?.range, "142-182")
@@ -95,10 +97,14 @@ final class BookmarkListSyncTests: XCTestCase {
             // Verify second highlight style mapping
             let h2 = highlights?.first(where: { $0.highlightId == "CB_Test123_371_1985-2023" })
             XCTAssertEqual(h2?.highlightType, "wavy", "style 2 should map to wavy")
+            XCTAssertEqual(h2?.styleRaw?.int16Value, 2)
+            XCTAssertEqual(h2?.colorStyle?.int16Value, 3)
 
             // Verify third highlight style mapping
             let h3 = highlights?.first(where: { $0.highlightId == "CB_Test123_100_0-50" })
             XCTAssertEqual(h3?.highlightType, "straight", "style 0 should map to straight")
+            XCTAssertEqual(h3?.styleRaw?.int16Value, 0)
+            XCTAssertNil(h3?.colorStyle)
 
             // Verify book was created
             let bookRequest: NSFetchRequest<Book> = Book.fetchRequest()
@@ -148,7 +154,7 @@ final class BookmarkListSyncTests: XCTestCase {
 
     // MARK: - T007: Partial Sync
 
-    func testProcessBookmarkListOnlySyncsNewBookmarks() {
+    func testProcessBookmarkListUpdatesStyleAndChapterWithoutReplacingLocalText() {
         let expectation = expectation(description: "Partial sync")
 
         // Pre-populate 2 bookmarks
@@ -164,6 +170,10 @@ final class BookmarkListSyncTests: XCTestCase {
         existing1.highlightId = "CB_Partial_1_0-10"
         existing1.text = "existing text 1"
         existing1.highlightType = "straight"
+        existing1.styleRaw = 0
+        existing1.colorStyle = 1
+        existing1.chapterTitle = "Old chapter"
+        existing1.range = "original range"
         existing1.chapterUid = "1"
         existing1.createdAt = Date()
         existing1.capturedAt = Date()
@@ -174,6 +184,7 @@ final class BookmarkListSyncTests: XCTestCase {
         existing2.highlightId = "CB_Partial_2_0-20"
         existing2.text = "existing text 2"
         existing2.highlightType = "marker"
+        existing2.colorStyle = 5
         existing2.chapterUid = "2"
         existing2.createdAt = Date()
         existing2.capturedAt = Date()
@@ -185,7 +196,7 @@ final class BookmarkListSyncTests: XCTestCase {
         // Sync with 5 bookmarks (2 existing + 3 new)
         let payload: [String: Any] = [
             "updated": [
-                ["bookId": "CB_Partial", "chapterUid": 1, "style": 0, "range": "0-10", "markText": "text 1", "createTime": 1774940000, "bookmarkId": "CB_Partial_1_0-10", "chapterName": "Ch1"],
+                ["bookId": "CB_Partial", "chapterUid": 1, "style": 2, "colorStyle": 4, "range": "0-10", "markText": "text 1", "createTime": 1774940000, "bookmarkId": "CB_Partial_1_0-10", "chapterName": "Ch1"],
                 ["bookId": "CB_Partial", "chapterUid": 2, "style": 1, "range": "0-20", "markText": "text 2", "createTime": 1774940001, "bookmarkId": "CB_Partial_2_0-20", "chapterName": "Ch2"],
                 ["bookId": "CB_Partial", "chapterUid": 3, "style": 2, "range": "0-30", "markText": "new text 3", "createTime": 1774940002, "bookmarkId": "CB_Partial_3_0-30", "chapterName": "Ch3"],
                 ["bookId": "CB_Partial", "chapterUid": 4, "style": 0, "range": "0-40", "markText": "new text 4", "createTime": 1774940003, "bookmarkId": "CB_Partial_4_0-40", "chapterName": "Ch4"],
@@ -201,12 +212,20 @@ final class BookmarkListSyncTests: XCTestCase {
             let highlights = try? self.store.viewContext.fetch(request)
             XCTAssertEqual(highlights?.count, 5, "Should have 5 total (2 existing + 3 new)")
 
-            // Verify existing ones are unchanged
+            // Only fields supplied for style and chapter enrichment should change.
             let ex1 = highlights?.first(where: { $0.highlightId == "CB_Partial_1_0-10" })
             XCTAssertEqual(ex1?.text, "existing text 1", "Existing highlight should not be overwritten")
+            XCTAssertEqual(ex1?.range, "original range")
+            XCTAssertEqual(ex1?.styleRaw?.int16Value, 2)
+            XCTAssertEqual(ex1?.highlightType, "wavy")
+            XCTAssertEqual(ex1?.colorStyle?.int16Value, 4)
+            XCTAssertEqual(ex1?.chapterTitle, "Ch1")
 
             let ex2 = highlights?.first(where: { $0.highlightId == "CB_Partial_2_0-20" })
             XCTAssertEqual(ex2?.text, "existing text 2", "Existing highlight should not be overwritten")
+            XCTAssertEqual(ex2?.styleRaw?.int16Value, 1)
+            XCTAssertEqual(ex2?.colorStyle?.int16Value, 5, "An omitted color must not clear the existing value")
+            XCTAssertEqual(ex2?.chapterTitle, "Ch2")
 
             // Verify new ones exist
             let new3 = highlights?.first(where: { $0.highlightId == "CB_Partial_3_0-30" })
@@ -219,6 +238,69 @@ final class BookmarkListSyncTests: XCTestCase {
     }
 
     // MARK: - T008: Edge Cases
+
+    @MainActor
+    func testBookmarkListBackfillsHistoricalColorAndPreservesMissingFields() async throws {
+        service.processHighlight(payload: [
+            "bookId": "book", "bookmarkId": "old", "markText": "original", "chapterTitle": "Local chapter"
+        ], rawMessage: ["timestamp": 123000.0])
+        service.processBookmarkList(payload: ["updated": [
+            ["bookmarkId": "old", "style": NSNumber(value: 1), "colorStyle": NSNumber(value: 2)]
+        ]])
+        service.processBookmarkList(payload: ["updated": [
+            ["bookmarkId": "old", "chapterName": "  ", "style": NSNull(), "colorStyle": NSNull()]
+        ]])
+        await service.waitForPendingWrites()
+
+        let highlights = try store.viewContext.fetch(Highlight.fetchRequest())
+        XCTAssertEqual(highlights.count, 1)
+        let h = try XCTUnwrap(highlights.first)
+        XCTAssertEqual(h.colorStyle?.int16Value, 2)
+        XCTAssertEqual(h.styleRaw?.int16Value, 1)
+        XCTAssertEqual(h.highlightType, "marker")
+        XCTAssertEqual(h.text, "original")
+        XCTAssertEqual(h.chapterTitle, "Local chapter")
+        XCTAssertEqual(h.createdAt, Date(timeIntervalSince1970: 123))
+    }
+
+    @MainActor
+    func testSuccessiveBookmarkListsApplyPartialUpdatesAndDeduplicateWithinBatch() async throws {
+        let entry: [String: Any] = [
+            "bookId": "book", "bookmarkId": "id", "markText": "YWJjZGVm",
+            "colorStyle": NSNumber(value: 2), "style": NSNumber(value: 1)
+        ]
+        service.processBookmarkList(payload: ["updated": [entry, entry]])
+        service.processBookmarkList(payload: ["updated": [
+            ["bookId": "book", "bookmarkId": "id", "colorStyle": 5]
+        ]])
+        await service.waitForPendingWrites()
+
+        let highlights = try store.viewContext.fetch(Highlight.fetchRequest())
+        XCTAssertEqual(highlights.count, 1)
+        let h = try XCTUnwrap(highlights.first)
+        XCTAssertEqual(h.text, "YWJjZGVm")
+        XCTAssertEqual(h.styleRaw?.int16Value, 1)
+        XCTAssertEqual(h.highlightType, "marker")
+        XCTAssertEqual(h.colorStyle?.int16Value, 5)
+    }
+
+    @MainActor
+    func testBookmarkListAppliesStringAndDictionaryRemovalsEvenWithoutUpdates() async throws {
+        let entries = ["string", "dict", "both", "keep"].map {
+            ["bookId": "book", "bookmarkId": $0, "markText": "text"]
+        }
+        service.processBookmarkList(payload: ["updated": entries])
+        service.processBookmarkList(payload: ["removed": ["string", "unknown"]])
+        service.processBookmarkList(payload: ["updated": [], "removed": [["bookmarkId": "dict"]]])
+        service.processBookmarkList(payload: [
+            "updated": [entries[2], ["bookId": "book", "bookmarkId": "new", "markText": "new text"]],
+            "removed": [["bookmarkId": "both"]]
+        ])
+        await service.waitForPendingWrites()
+
+        let highlights = try store.viewContext.fetch(Highlight.fetchRequest())
+        XCTAssertEqual(highlights.compactMap(\.highlightId).sorted(), ["keep", "new"])
+    }
 
     func testProcessBookmarkListEmptyUpdatedArray() {
         let expectation = expectation(description: "Empty array")
@@ -367,10 +449,11 @@ final class BookmarkListSyncTests: XCTestCase {
     // MARK: - T015: Background Context (US3)
 
     func testProcessBookmarkListUsesBackgroundContext() {
-        // This test verifies the pattern: processBookmarkList should use
-        // store.newBackgroundContext() and context.perform { }, which means
-        // the work happens asynchronously. We verify this by checking that
-        // data is NOT immediately available on the view context.
+        let coordinator = store.container.persistentStoreCoordinator
+        let saved = expectation(forNotification: .NSManagedObjectContextDidSave, object: nil) { notification in
+            guard let context = notification.object as? NSManagedObjectContext else { return false }
+            return context.persistentStoreCoordinator === coordinator && context.concurrencyType == .privateQueueConcurrencyType
+        }
         let payload: [String: Any] = [
             "updated": [
                 [
@@ -388,20 +471,8 @@ final class BookmarkListSyncTests: XCTestCase {
 
         service.processBookmarkList(payload: payload)
 
-        // Data should not be immediately available (it's on a background context)
-        let request: NSFetchRequest<Highlight> = Highlight.fetchRequest()
-        let immediateResults = try? store.viewContext.fetch(request)
-        // May or may not be 0 depending on timing, but the async pattern is verified
-        // by the fact that other tests use DispatchQueue.main.asyncAfter to wait
-
-        // Wait for background to complete and merge
-        let expectation = expectation(description: "Background complete")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            let results = try? self.store.viewContext.fetch(request)
-            XCTAssertEqual(results?.count, 1, "Data should be available after background merge")
-            expectation.fulfill()
-        }
-        wait(for: [expectation], timeout: 3.0)
+        wait(for: [saved], timeout: 3.0)
+        XCTAssertEqual(try store.viewContext.count(for: Highlight.fetchRequest()), 1)
     }
 
     // MARK: - T016: Error Handling (US3)

@@ -2,127 +2,109 @@ import CoreData
 import os
 
 final class NotesCaptureService {
-    private let store: NotesStore
+    // All reader windows write to the same store and must share its capture queue.
+    static let shared = NotesCaptureService()
+
+    private let writeContext: NSManagedObjectContext
     private let logger = Logger(subsystem: "com.wereadmac.app", category: "NotesCaptureService")
-    private let syncingBooks = NSMutableSet() // bookIds currently being synced
-    private let syncLock = NSLock()
 
     init(store: NotesStore = .shared) {
-        self.store = store
+        writeContext = store.newBackgroundContext()
+    }
+
+    // Queue the entire read-modify-save operation so dependent bridge messages see prior saves.
+    private func performWrite(_ changes: @escaping (NSManagedObjectContext) throws -> Void) {
+        let context = writeContext
+        context.perform {
+            do {
+                try changes(context)
+                if context.hasChanges { try context.save() }
+            } catch {
+                // A failed batch must not be committed by the next message.
+                context.rollback()
+                self.logger.error("Notes capture failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func waitForPendingWrites() async {
+        await writeContext.perform(schedule: .enqueued) {}
     }
 
     // MARK: - Highlight Capture
 
     func processHighlight(payload: [String: Any], rawMessage: [String: Any]) {
-        let context = store.newBackgroundContext()
-        context.perform {
+        performWrite { context in
             guard let markText = payload["markText"] as? String, !markText.isEmpty else {
                 self.logger.warning("Highlight payload missing markText")
                 return
             }
 
-            let bookId = self.extractBookId(from: payload)
-            guard let bookId else {
+            guard let bookId = self.extractBookId(from: payload) else {
                 self.logger.warning("Highlight payload missing bookId")
                 return
             }
 
-            let book = self.fetchOrCreateBook(bookId: bookId, payload: payload, context: context)
-            book.updatedAt = Date()
+            let highlightId = self.extractHighlightId(from: payload)
+            if let existing = try self.fetchHighlight(id: highlightId, context: context) {
+                // A bookmark list may have arrived before the add response.
+                self.applyStyle(from: payload, to: existing)
+                return
+            }
 
-            let highlight = Highlight(context: context)
-            highlight.highlightId = self.extractHighlightId(from: payload)
-            highlight.text = self.decodeBase64IfNeeded(markText)
-            highlight.highlightType = self.mapHighlightStyle(payload["style"])
-            highlight.chapterUid = self.stringValue(payload["chapterUid"])
+            let highlight = try self.insertHighlight(
+                id: highlightId, text: markText, bookId: bookId, payload: payload,
+                createdAt: self.extractDate(from: rawMessage), context: context
+            )
             highlight.chapterTitle = payload["chapterTitle"] as? String
-            highlight.range = payload["range"] as? String
-            highlight.createdAt = self.extractDate(from: rawMessage) ?? Date()
-            highlight.capturedAt = Date()
-            highlight.rawPayload = self.jsonString(from: payload)
-            highlight.serverDeleted = false
-            if let styleInt = payload["style"] as? Int {
-                highlight.styleRaw = NSNumber(value: styleInt)
-            }
-            if let colorInt = payload["colorStyle"] as? Int {
-                highlight.colorStyle = NSNumber(value: colorInt)
-            }
-            highlight.book = book
-
-            self.store.saveContext(context)
-            self.logger.info("Captured highlight: \(highlight.highlightId ?? "unknown")")
         }
     }
 
     func processUpdateHighlight(payload: [String: Any]) {
-        let context = store.newBackgroundContext()
-        context.perform {
-            guard let bookmarkId = payload["bookmarkId"] as? String, !bookmarkId.isEmpty else {
+        performWrite { context in
+            guard let bookmarkId = self.stringValue(payload["bookmarkId"]), !bookmarkId.isEmpty else {
                 self.logger.warning("updateHighlight payload missing bookmarkId")
                 return
             }
 
-            let request: NSFetchRequest<Highlight> = Highlight.fetchRequest()
-            request.predicate = NSPredicate(format: "highlightId == %@", bookmarkId)
-
-            guard let highlight = try? context.fetch(request).first else {
+            guard let highlight = try self.fetchHighlight(id: bookmarkId, context: context) else {
                 self.logger.info("updateHighlight: no local highlight for \(bookmarkId)")
                 return
             }
 
-            if let styleInt = payload["style"] as? Int {
-                highlight.styleRaw = NSNumber(value: styleInt)
-                highlight.highlightType = self.mapHighlightStyle(styleInt)
-            }
-            if let colorInt = payload["colorStyle"] as? Int {
-                highlight.colorStyle = NSNumber(value: colorInt)
-            }
-
-            self.store.saveContext(context)
-            self.logger.info("Updated highlight style/color: \(bookmarkId)")
+            self.applyStyle(from: payload, to: highlight)
         }
     }
 
     func processDeleteHighlight(payload: [String: Any]) {
-        let context = store.newBackgroundContext()
-        context.perform {
-            let highlightId = self.extractHighlightId(from: payload, forDelete: true)
-            guard !highlightId.isEmpty else { return }
-
-            let request: NSFetchRequest<Highlight> = Highlight.fetchRequest()
-            request.predicate = NSPredicate(format: "highlightId == %@", highlightId)
-
-            if let highlight = try? context.fetch(request).first {
-                context.delete(highlight)
-                self.store.saveContext(context)
-                self.logger.info("Deleted highlight: \(highlightId)")
-            }
+        performWrite { context in
+            guard let id = self.stringValue(payload["bookmarkId"]), !id.isEmpty,
+                  let highlight = try self.fetchHighlight(id: id, context: context) else { return }
+            context.delete(highlight)
         }
     }
 
     // MARK: - Thought Capture
 
     func processThought(payload: [String: Any], rawMessage: [String: Any]) {
-        let context = store.newBackgroundContext()
-        context.perform {
+        performWrite { context in
             guard let content = payload["content"] as? String, !content.isEmpty else {
                 self.logger.warning("Thought payload missing content")
                 return
             }
 
-            let bookId = self.extractBookId(from: payload)
-            guard let bookId else {
+            guard let bookId = self.extractBookId(from: payload) else {
                 self.logger.warning("Thought payload missing bookId")
                 return
             }
 
-            let book = self.fetchOrCreateBook(bookId: bookId, payload: payload, context: context)
+            let book = try self.fetchOrCreateBook(bookId: bookId, payload: payload, context: context)
             book.updatedAt = Date()
 
             let thought = Thought(context: context)
             thought.thoughtId = self.extractThoughtId(from: payload)
-            thought.thoughtText = self.decodeBase64IfNeeded(content)
-            thought.passageText = (payload["abstract"] as? String).map { self.decodeBase64IfNeeded($0) }
+            thought.thoughtText = content
+            thought.passageText = payload["abstract"] as? String
             thought.chapterUid = self.stringValue(payload["chapterUid"])
             thought.chapterTitle = payload["chapterTitle"] as? String
             thought.range = payload["range"] as? String
@@ -131,15 +113,11 @@ final class NotesCaptureService {
             thought.rawPayload = self.jsonString(from: payload)
             thought.serverDeleted = false
             thought.book = book
-
-            self.store.saveContext(context)
-            self.logger.info("Captured thought: \(thought.thoughtId ?? "unknown")")
         }
     }
 
     func processThoughtReviewId(payload: [String: Any]) {
-        let context = store.newBackgroundContext()
-        context.perform {
+        performWrite { context in
             guard let reviewId = payload["reviewId"] as? String, !reviewId.isEmpty else { return }
             guard let bookId = self.extractBookId(from: payload) else {
                 self.logger.warning("thoughtReviewId payload missing bookId")
@@ -155,16 +133,14 @@ final class NotesCaptureService {
                 NSPredicate(format: "reviewId == nil")
             ]
             if let content, !content.isEmpty {
-                predicates.append(NSPredicate(format: "thoughtText == %@", self.decodeBase64IfNeeded(content)))
+                predicates.append(NSPredicate(format: "thoughtText == %@", content))
             }
             request.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: predicates)
             request.sortDescriptors = [NSSortDescriptor(key: "capturedAt", ascending: false)]
             request.fetchLimit = 1
 
-            if let thought = try? context.fetch(request).first {
+            if let thought = try context.fetch(request).first {
                 thought.reviewId = reviewId
-                self.store.saveContext(context)
-                self.logger.info("Assigned reviewId \(reviewId) to thought: \(thought.thoughtId ?? "unknown")")
             } else {
                 self.logger.info("No matching thought found for reviewId: \(reviewId)")
             }
@@ -172,40 +148,34 @@ final class NotesCaptureService {
     }
 
     func processThoughtUpdate(payload: [String: Any], rawMessage: [String: Any]) {
-        let context = store.newBackgroundContext()
-        context.perform {
+        performWrite { context in
             guard let reviewId = payload["reviewId"] as? String else { return }
 
             let request: NSFetchRequest<Thought> = Thought.fetchRequest()
             request.predicate = NSPredicate(format: "reviewId == %@", reviewId)
 
-            if let thought = try? context.fetch(request).first {
+            if let thought = try context.fetch(request).first {
                 if let content = payload["content"] as? String {
-                    thought.thoughtText = self.decodeBase64IfNeeded(content)
+                    thought.thoughtText = content
                 }
                 if let abstract = payload["abstract"] as? String {
-                    thought.passageText = self.decodeBase64IfNeeded(abstract)
+                    thought.passageText = abstract
                 }
                 thought.updatedAt = Date()
                 thought.rawPayload = self.jsonString(from: payload)
-                self.store.saveContext(context)
-                self.logger.info("Updated thought: \(reviewId)")
             }
         }
     }
 
     func processDeleteThought(payload: [String: Any]) {
-        let context = store.newBackgroundContext()
-        context.perform {
+        performWrite { context in
             guard let reviewId = payload["reviewId"] as? String else { return }
 
             let request: NSFetchRequest<Thought> = Thought.fetchRequest()
             request.predicate = NSPredicate(format: "reviewId == %@", reviewId)
 
-            if let thought = try? context.fetch(request).first {
+            if let thought = try context.fetch(request).first {
                 context.delete(thought)
-                self.store.saveContext(context)
-                self.logger.info("Deleted thought: \(reviewId)")
             }
         }
     }
@@ -213,39 +183,29 @@ final class NotesCaptureService {
     // MARK: - Book Info
 
     func processBookInfo(payload: [String: Any]) {
-        let context = store.newBackgroundContext()
-        context.perform {
+        performWrite { context in
             guard let bookId = self.extractBookId(from: payload) else { return }
 
             let request: NSFetchRequest<Book> = Book.fetchRequest()
             request.predicate = NSPredicate(format: "bookId == %@", bookId)
 
-            guard let book = try? context.fetch(request).first else {
+            guard let book = try context.fetch(request).first else {
                 self.logger.info("Book not found for info update: \(bookId)")
                 return
             }
 
-            var updated = false
-            if let title = payload["title"] as? String, !title.isEmpty,
-               (book.title == nil || book.title!.isEmpty) {
+            if let title = payload["title"] as? String, !title.isEmpty, book.title?.isEmpty != false {
                 book.title = title
-                updated = true
             }
-            if let author = payload["author"] as? String, !author.isEmpty,
-               (book.author == nil || book.author!.isEmpty) {
+            if let author = payload["author"] as? String, !author.isEmpty, book.author?.isEmpty != false {
                 book.author = author
-                updated = true
             }
-            if let cover = payload["cover"] as? String, !cover.isEmpty,
-               (book.coverURL == nil || book.coverURL!.isEmpty) {
+            if let cover = payload["cover"] as? String, !cover.isEmpty, book.coverURL?.isEmpty != false {
                 book.coverURL = cover
-                updated = true
             }
 
-            if updated {
+            if book.hasChanges {
                 book.updatedAt = Date()
-                self.store.saveContext(context)
-                self.logger.info("Updated book info: \(bookId) → \(book.title ?? "")")
             }
         }
     }
@@ -253,8 +213,7 @@ final class NotesCaptureService {
     // MARK: - Chapter Info
 
     func processChapterInfos(payload: [String: Any]) {
-        let context = store.newBackgroundContext()
-        context.perform {
+        performWrite { context in
             guard let bookId = self.extractBookId(from: payload),
                   let chapters = payload["chapters"] as? [String: String] else { return }
 
@@ -264,11 +223,9 @@ final class NotesCaptureService {
                 format: "book.bookId == %@ AND (chapterTitle == nil OR chapterTitle == '')",
                 bookId
             )
-            if let highlights = try? context.fetch(hRequest) {
-                for h in highlights {
-                    if let uid = h.chapterUid, let title = chapters[uid] {
-                        h.chapterTitle = title
-                    }
+            for h in try context.fetch(hRequest) {
+                if let uid = h.chapterUid, let title = chapters[uid] {
+                    h.chapterTitle = title
                 }
             }
 
@@ -278,118 +235,99 @@ final class NotesCaptureService {
                 format: "book.bookId == %@ AND (chapterTitle == nil OR chapterTitle == '')",
                 bookId
             )
-            if let thoughts = try? context.fetch(tRequest) {
-                for t in thoughts {
-                    if let uid = t.chapterUid, let title = chapters[uid] {
-                        t.chapterTitle = title
-                    }
+            for t in try context.fetch(tRequest) {
+                if let uid = t.chapterUid, let title = chapters[uid] {
+                    t.chapterTitle = title
                 }
             }
-
-            self.store.saveContext(context)
-            self.logger.info("Updated chapter titles for book: \(bookId), \(chapters.count) chapters available")
         }
     }
 
     // MARK: - Bookmark List Sync
 
     func processBookmarkList(payload: [String: Any]) {
-        guard let updated = payload["updated"] as? [[String: Any]], !updated.isEmpty else {
-            return
-        }
+        performWrite { context in
+            let updated = (payload["updated"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+            let removed = payload["removed"] as? [Any] ?? []
+            let removedIds = Set(removed.compactMap { item in
+                item as? String ?? (item as? [String: Any])?["bookmarkId"] as? String
+            }.filter { !$0.isEmpty })
+            let ids = removedIds.union(updated.compactMap { $0["bookmarkId"] as? String })
+            guard !ids.isEmpty else { return }
 
-        // Determine bookId for dedup guard
-        let bookId = updated.first.flatMap({ extractBookId(from: $0) })
-
-        // Skip if a sync is already in progress for this book
-        if let bookId {
-            syncLock.lock()
-            if syncingBooks.contains(bookId) {
-                syncLock.unlock()
-                logger.info("Skipping bookmarkList sync (already in progress): \(bookId)")
-                return
-            }
-            syncingBooks.add(bookId)
-            syncLock.unlock()
-        }
-
-        let context = store.newBackgroundContext()
-        context.perform {
-            defer {
-                if let bookId {
-                    self.syncLock.lock()
-                    self.syncingBooks.remove(bookId)
-                    self.syncLock.unlock()
+            let request: NSFetchRequest<Highlight> = Highlight.fetchRequest()
+            request.predicate = NSPredicate(format: "highlightId IN %@", Array(ids))
+            var byId: [String: Highlight] = [:]
+            for highlight in try context.fetch(request) {
+                guard let id = highlight.highlightId else { continue }
+                if removedIds.contains(id) {
+                    context.delete(highlight)
+                } else {
+                    byId[id] = highlight
                 }
             }
-
-            // Collect all bookmarkIds from the response
-            let incomingIds = updated.compactMap { $0["bookmarkId"] as? String }
-            guard !incomingIds.isEmpty else { return }
-
-            // Batch fetch existing highlights by ID
-            let fetchRequest: NSFetchRequest<Highlight> = Highlight.fetchRequest()
-            fetchRequest.predicate = NSPredicate(format: "highlightId IN %@", incomingIds)
-            let existingHighlights = (try? context.fetch(fetchRequest)) ?? []
-            let existingIds = Set(existingHighlights.compactMap { $0.highlightId })
-
-            var insertedCount = 0
 
             for entry in updated {
-                guard let bookmarkId = entry["bookmarkId"] as? String,
-                      let markText = entry["markText"] as? String, !markText.isEmpty else {
-                    self.logger.warning("Skipping malformed bookmark entry: missing bookmarkId or markText")
-                    continue
-                }
+                // A removal wins if a response lists the same ID in both arrays.
+                guard let id = entry["bookmarkId"] as? String, !id.isEmpty, !removedIds.contains(id) else { continue }
 
-                // Skip if already exists locally
-                if existingIds.contains(bookmarkId) { continue }
-
-                guard let entryBookId = self.extractBookId(from: entry) else {
-                    self.logger.warning("Skipping bookmark entry: missing bookId")
-                    continue
-                }
-
-                let book = self.fetchOrCreateBook(bookId: entryBookId, payload: entry, context: context)
-                book.updatedAt = Date()
-
-                let highlight = Highlight(context: context)
-                highlight.highlightId = bookmarkId
-                highlight.text = markText // plaintext, no base64 decoding
-                highlight.highlightType = self.mapHighlightStyle(entry["style"])
-                highlight.chapterUid = self.stringValue(entry["chapterUid"])
-                highlight.chapterTitle = entry["chapterName"] as? String // note: chapterName, not chapterTitle
-                highlight.range = entry["range"] as? String
-                // createTime is in seconds (not milliseconds)
-                if let createTime = entry["createTime"] as? Double {
-                    highlight.createdAt = Date(timeIntervalSince1970: createTime)
-                } else if let createTime = entry["createTime"] as? Int {
-                    highlight.createdAt = Date(timeIntervalSince1970: Double(createTime))
+                let highlight: Highlight
+                if let existing = byId[id] {
+                    highlight = existing
+                    self.applyStyle(from: entry, to: existing)
                 } else {
-                    highlight.createdAt = Date()
+                    guard let bookId = self.extractBookId(from: entry),
+                          let text = entry["markText"] as? String, !text.isEmpty else { continue }
+                    let createdAt = (entry["createTime"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+                    highlight = try self.insertHighlight(
+                        id: id, text: text, bookId: bookId, payload: entry, createdAt: createdAt, context: context
+                    )
+                    byId[id] = highlight
                 }
-                highlight.capturedAt = Date()
-                highlight.rawPayload = self.jsonString(from: entry)
-                highlight.serverDeleted = false
-                highlight.book = book
-
-                insertedCount += 1
-            }
-
-            if insertedCount > 0 {
-                self.store.saveContext(context)
-                self.logger.info("Synced \(insertedCount) bookmarks from bookmarklist")
+                if let chapter = entry["chapterName"] as? String,
+                   !chapter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   chapter != highlight.chapterTitle {
+                    highlight.chapterTitle = chapter
+                }
             }
         }
     }
 
     // MARK: - Helpers
 
-    private func fetchOrCreateBook(bookId: String, payload: [String: Any], context: NSManagedObjectContext) -> Book {
+    private func fetchHighlight(id: String, context: NSManagedObjectContext) throws -> Highlight? {
+        let request: NSFetchRequest<Highlight> = Highlight.fetchRequest()
+        request.predicate = NSPredicate(format: "highlightId == %@", id)
+        request.fetchLimit = 1
+        return try context.fetch(request).first
+    }
+
+    private func insertHighlight(
+        id: String, text: String, bookId: String, payload: [String: Any],
+        createdAt: Date?, context: NSManagedObjectContext
+    ) throws -> Highlight {
+        let book = try fetchOrCreateBook(bookId: bookId, payload: payload, context: context)
+        book.updatedAt = Date()
+
+        let highlight = Highlight(context: context)
+        highlight.highlightId = id
+        highlight.text = text
+        highlight.chapterUid = stringValue(payload["chapterUid"])
+        highlight.range = payload["range"] as? String
+        highlight.createdAt = createdAt ?? Date()
+        highlight.capturedAt = Date()
+        highlight.rawPayload = jsonString(from: payload)
+        highlight.serverDeleted = false
+        highlight.book = book
+        applyStyle(from: payload, to: highlight)
+        return highlight
+    }
+
+    private func fetchOrCreateBook(bookId: String, payload: [String: Any], context: NSManagedObjectContext) throws -> Book {
         let request: NSFetchRequest<Book> = Book.fetchRequest()
         request.predicate = NSPredicate(format: "bookId == %@", bookId)
 
-        if let existing = try? context.fetch(request).first {
+        if let existing = try context.fetch(request).first {
             // Enrich metadata if we now have better data
             if let title = payload["bookTitle"] as? String, !title.isEmpty, existing.title?.isEmpty != false {
                 existing.title = title
@@ -411,27 +349,18 @@ final class NotesCaptureService {
     }
 
     private func extractBookId(from payload: [String: Any]) -> String? {
-        if let bookId = payload["bookId"] as? String {
-            return bookId
-        }
-        if let bookId = payload["bookId"] as? Int {
-            return String(bookId)
-        }
-        return nil
+        guard let id = stringValue(payload["bookId"]), !id.isEmpty else { return nil }
+        return id
     }
 
-    private func extractHighlightId(from payload: [String: Any], forDelete: Bool = false) -> String {
-        // For delete requests, bookmarkId is provided directly
-        if let id = payload["bookmarkId"] as? String { return id }
-        if let id = payload["bookmarkId"] as? Int { return String(id) }
-        // For create requests, compose from bookId + chapterUid + range
-        if !forDelete,
-           let bookId = extractBookId(from: payload),
+    private func extractHighlightId(from payload: [String: Any]) -> String {
+        if let id = stringValue(payload["bookmarkId"]), !id.isEmpty { return id }
+        if let bookId = extractBookId(from: payload),
            let chapterUid = stringValue(payload["chapterUid"]),
            let range = payload["range"] as? String {
             return "\(bookId)_\(chapterUid)_\(range)"
         }
-        return forDelete ? "" : UUID().uuidString
+        return UUID().uuidString
     }
 
     private func extractThoughtId(from payload: [String: Any]) -> String {
@@ -440,9 +369,25 @@ final class NotesCaptureService {
         return UUID().uuidString
     }
 
-    private func mapHighlightStyle(_ style: Any?) -> String {
-        guard let styleValue = style as? Int else { return "straight" }
-        switch styleValue {
+    private func int16Value(from value: Any?) -> Int16? {
+        // Swift Int bridges to NSNumber, as do numeric WKScriptMessage fields.
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        return Int16(exactly: number)
+    }
+
+    private func applyStyle(from payload: [String: Any], to highlight: Highlight) {
+        if let style = int16Value(from: payload["style"]) {
+            let type = mapHighlightStyle(style)
+            if highlight.styleRaw?.int16Value != style { highlight.styleRaw = NSNumber(value: style) }
+            if highlight.highlightType != type { highlight.highlightType = type }
+        }
+        if let color = int16Value(from: payload["colorStyle"]), highlight.colorStyle?.int16Value != color {
+            highlight.colorStyle = NSNumber(value: color)
+        }
+    }
+
+    private func mapHighlightStyle(_ style: Int16) -> String {
+        switch style {
         case 0: return "straight"
         case 1: return "marker"
         case 2: return "wavy"
@@ -459,17 +404,6 @@ final class NotesCaptureService {
     private func extractDate(from message: [String: Any]) -> Date? {
         guard let timestamp = message["timestamp"] as? Double else { return nil }
         return Date(timeIntervalSince1970: timestamp / 1000.0)
-    }
-
-    private func decodeBase64IfNeeded(_ value: String) -> String {
-        // Check if value looks like base64 encoded text
-        guard value.count >= 8,
-              value.range(of: "^[A-Za-z0-9+/]+=*$", options: .regularExpression) != nil,
-              let data = Data(base64Encoded: value),
-              let decoded = String(data: data, encoding: .utf8) else {
-            return value
-        }
-        return decoded
     }
 
     private func jsonString(from dict: [String: Any]) -> String? {

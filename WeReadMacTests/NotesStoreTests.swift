@@ -19,6 +19,12 @@ final class NotesStoreTests: XCTestCase {
         XCTAssertNotNil(store.container.persistentStoreCoordinator.persistentStores.first)
     }
 
+    func testStoresShareModelButKeepSeparatePersistentStores() {
+        let second = NotesStore(inMemory: true)
+        XCTAssertTrue(store.container.managedObjectModel === second.container.managedObjectModel)
+        XCTAssertFalse(store.container.persistentStoreCoordinator === second.container.persistentStoreCoordinator)
+    }
+
     func testViewContextIsAvailable() {
         XCTAssertNotNil(store.viewContext)
     }
