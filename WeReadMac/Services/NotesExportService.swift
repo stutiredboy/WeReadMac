@@ -60,6 +60,15 @@ final class NotesExportService {
         markdownForBook(book)
     }
 
+    private func markdownBlockquoteLines(prefix: String = "", text: String) -> [String] {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        return normalized.components(separatedBy: "\n").enumerated().map { index, line in
+            let content = index == 0 ? prefix + line : line
+            return content.isEmpty ? ">" : "> \(content)"
+        }
+    }
+
     private func markdownForBook(_ book: Book) -> String {
         var lines = [String]()
 
@@ -83,8 +92,8 @@ final class NotesExportService {
 
                 for h in chapter.highlights {
                     lines.append("")
-                    lines.append("> \(h.text)")
-                    lines.append("> ")
+                    lines.append(contentsOf: markdownBlockquoteLines(text: h.text))
+                    lines.append(">")
                     let date = h.createdAt.map { dateFormatter.string(from: $0) } ?? ""
                     lines.append("> — *\(h.typeName)* · \(date)")
                 }
@@ -97,11 +106,11 @@ final class NotesExportService {
                 for t in chapter.thoughts {
                     lines.append("")
                     if let passage = t.passageText, !passage.isEmpty {
-                        lines.append("> **原文**: \(passage)")
-                        lines.append("> ")
+                        lines.append(contentsOf: markdownBlockquoteLines(prefix: "**原文**: ", text: passage))
+                        lines.append(">")
                     }
-                    lines.append("> **想法**: \(t.thoughtText)")
-                    lines.append("> ")
+                    lines.append(contentsOf: markdownBlockquoteLines(prefix: "**想法**: ", text: t.thoughtText))
+                    lines.append(">")
                     let date = t.createdAt.map { dateFormatter.string(from: $0) } ?? ""
                     lines.append("> — \(date)")
                 }
@@ -142,6 +151,8 @@ final class NotesExportService {
                 "highlightType": h.highlightType ?? "straight",
                 "createdAt": h.createdAt.map { isoFormatter.string(from: $0) } ?? ""
             ]
+            if let colorStyle = h.colorStyle { item["colorStyle"] = colorStyle.intValue }
+            if let styleRaw = h.styleRaw { item["styleRaw"] = styleRaw.intValue }
             if let v = h.chapterUid { item["chapterUid"] = v }
             if let v = h.chapterTitle { item["chapterTitle"] = v }
             if let v = h.range { item["range"] = v }

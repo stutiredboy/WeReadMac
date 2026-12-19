@@ -102,7 +102,12 @@ final class NotesCaptureService {
             book.updatedAt = Date()
 
             let thought = Thought(context: context)
-            thought.thoughtId = self.extractThoughtId(from: payload)
+            if let reviewId = self.stringValue(payload["reviewId"]), !reviewId.isEmpty {
+                thought.reviewId = reviewId
+                thought.thoughtId = reviewId
+            } else {
+                thought.thoughtId = UUID().uuidString
+            }
             thought.thoughtText = content
             thought.passageText = payload["abstract"] as? String
             thought.chapterUid = self.stringValue(payload["chapterUid"])
@@ -350,12 +355,6 @@ final class NotesCaptureService {
            let range = payload["range"] as? String {
             return "\(bookId)_\(chapterUid)_\(range)"
         }
-        return UUID().uuidString
-    }
-
-    private func extractThoughtId(from payload: [String: Any]) -> String {
-        if let id = payload["reviewId"] as? String { return id }
-        if let id = payload["reviewId"] as? Int { return String(id) }
         return UUID().uuidString
     }
 

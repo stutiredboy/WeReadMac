@@ -212,12 +212,39 @@ final class NotesCaptureServiceTests: XCTestCase {
             XCTAssertEqual(t?.passageText, "The passage being annotated")
             XCTAssertEqual(t?.chapterUid, "3")
             XCTAssertEqual(t?.thoughtId, "rev-1")
+            XCTAssertEqual(t?.reviewId, "rev-1")
             XCTAssertEqual(t?.serverDeleted, false)
             XCTAssertEqual(t?.book?.bookId, "book-t1")
 
             expectation.fulfill()
         }
         wait(for: [expectation], timeout: 3.0)
+    }
+
+    @MainActor
+    func testNumericReviewIdAllowsAnImmediateThoughtUpdate() async throws {
+        service.processThought(payload: ["bookId": "book", "content": "original", "reviewId": 42], rawMessage: [:])
+        service.processThoughtUpdate(payload: ["reviewId": "42", "content": "edited"], rawMessage: [:])
+        await service.waitForPendingWrites()
+
+        let thoughts = try store.viewContext.fetch(Thought.fetchRequest())
+        XCTAssertEqual(thoughts.count, 1)
+        let thought = try XCTUnwrap(thoughts.first)
+        XCTAssertEqual(thought.reviewId, "42")
+        XCTAssertEqual(thought.thoughtId, "42")
+        XCTAssertEqual(thought.thoughtText, "edited")
+    }
+
+    @MainActor
+    func testThoughtsWithMissingOrEmptyReviewIdsKeepDistinctLocalIds() async throws {
+        service.processThought(payload: ["bookId": "book", "content": "one"], rawMessage: [:])
+        service.processThought(payload: ["bookId": "book", "content": "two", "reviewId": ""], rawMessage: [:])
+        await service.waitForPendingWrites()
+
+        let thoughts = try store.viewContext.fetch(Thought.fetchRequest())
+        XCTAssertEqual(thoughts.count, 2)
+        XCTAssertTrue(thoughts.allSatisfy { $0.reviewId == nil })
+        XCTAssertEqual(Set(thoughts.compactMap { UUID(uuidString: $0.thoughtId ?? "") }).count, 2)
     }
 
     func testProcessThoughtUpdateModifiesExistingThought() {

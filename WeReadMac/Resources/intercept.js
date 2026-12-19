@@ -86,6 +86,10 @@
         return status >= 200 && status < 300;
     }
 
+    function stringId(value) {
+        return typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+    }
+
     function isSuccessJSON(data) {
         // A login page or an unreadable response cannot confirm a write.
         if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
@@ -199,21 +203,15 @@
         if (!type) return null;
         body = decodePayloadFields(body);
 
-        // Keep local thought capture independent of the later reviewId assignment.
-        if (type === 'thought' || type === 'updateThought') {
-            sendAnnotation(type, url, method, body, readerPath);
-            if (type !== 'thought' || !/review.*add/.test(path)) return null;
-            return function(data) {
-                if (!data.reviewId) return;
-                sendToNative('thoughtReviewId', url, method, {
-                    reviewId: String(data.reviewId), bookId: body.bookId, content: body.content
-                });
-            };
-        }
-
         return function(data) {
-            if (type === 'highlight' && data.bookmark && data.bookmark.bookmarkId) {
-                body.bookmarkId = String(data.bookmark.bookmarkId);
+            if (type === 'thought') {
+                var reviewId = stringId(data.reviewId) || stringId(data.review?.reviewId);
+                if (reviewId) body.reviewId = reviewId;
+            } else if (type === 'highlight') {
+                var updated = Array.isArray(data.updated) ? data.updated[0] : null;
+                var bookmarkId = stringId(data.bookmark?.bookmarkId)
+                    || stringId(updated?.bookmarkId) || stringId(data.bookmarkId);
+                if (bookmarkId) body.bookmarkId = bookmarkId;
             }
             sendAnnotation(type, url, method, body, readerPath);
         };
