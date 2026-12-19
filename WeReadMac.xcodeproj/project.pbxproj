@@ -248,6 +248,7 @@
 				0EFBCFCD26474CD2931ADC4C,
 				9234A17FABCC4D3D9DEE2730,
 				9907BA5FA8FF41119A800492,
+				8B96A5EABFC14D4BB14AC35C /* Write Git revision */,
 			);
 			buildRules = (
 			);
@@ -335,6 +336,23 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		8B96A5EABFC14D4BB14AC35C /* Write Git revision */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			name = "Write Git revision";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/GitCommit.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\ncommit=$(git -C \"$SRCROOT\" rev-parse --verify HEAD 2>/dev/null || true)\nprintf '%.8s' \"$commit\" > \"$SCRIPT_OUTPUT_FILE_0\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		0EFBCFCD26474CD2931ADC4C /* Sources */ = {

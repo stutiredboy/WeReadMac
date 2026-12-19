@@ -11,6 +11,14 @@ struct WeReadMacApp: App {
         }
         .defaultSize(width: 1200, height: 800)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("关于 WeReadMac") {
+                    let commit = Bundle.main.url(forResource: "GitCommit", withExtension: "txt")
+                        .flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+                    NSApp.orderFrontStandardAboutPanel(options: [.version: commit])
+                }
+            }
+
             CommandGroup(after: .toolbar) {
                 Button("刷新页面") {
                     NotificationCenter.default.post(name: .webViewReload, object: nil)
