@@ -4,11 +4,40 @@ enum NotePresentation {
     case browse, search
 }
 
+func highlightedAttributedText(_ text: String, keyword: String, colorScheme: ColorScheme) -> AttributedString {
+    let query = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    var result = AttributedString(text)
+    guard !query.isEmpty else { return result }
+
+    let background = Color.yellow.opacity(colorScheme == .dark ? 0.32 : 0.45)
+    var start = text.startIndex
+    while start < text.endIndex,
+          let match = text.range(of: query, options: [.caseInsensitive, .diacriticInsensitive],
+                                 range: start..<text.endIndex, locale: .current), !match.isEmpty {
+        if let range = Range(match, in: result) {
+            result[range].backgroundColor = background
+        }
+        start = match.upperBound
+    }
+    return result
+}
+
+extension Text {
+    init(noteText text: String, keyword: String, colorScheme: ColorScheme) {
+        if keyword.isEmpty {
+            self.init(verbatim: text)
+        } else {
+            self.init(highlightedAttributedText(text, keyword: keyword, colorScheme: colorScheme))
+        }
+    }
+}
+
 struct HighlightRow: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let highlight: BookNotes.HighlightItem
     let presentation: NotePresentation
+    var highlightKeyword = ""
     let onDelete: () -> Void
 
     private var ink: Color? {
@@ -26,7 +55,7 @@ struct HighlightRow: View {
 
     var body: some View {
         NoteRow(presentation: presentation, badge: highlight.typeName, badgeIcon: badgeIcon, tint: ink,
-                chapter: highlight.chapterTitle, date: highlight.createdAt,
+                chapter: highlight.chapterTitle, highlightKeyword: highlightKeyword, date: highlight.createdAt,
                 copyLabel: "复制划线原文", copyText: { highlight.text },
                 deleteLabel: "删除划线", onDelete: onDelete) {
             highlightText
@@ -35,7 +64,7 @@ struct HighlightRow: View {
 
     @ViewBuilder
     private var highlightText: some View {
-        let text = Text(verbatim: highlight.text)
+        let text = Text(noteText: highlight.text, keyword: highlightKeyword, colorScheme: colorScheme)
         if highlight.highlightType == "marker",
            let background = HighlightColorPalette.markerBackgroundColor(
                forColorStyle: highlight.colorStyle, colorScheme: colorScheme
@@ -69,19 +98,22 @@ struct HighlightRow: View {
 }
 
 struct ThoughtRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     let thought: BookNotes.ThoughtItem
     let presentation: NotePresentation
+    var highlightKeyword = ""
     let onDelete: () -> Void
 
     var body: some View {
         let hasPassage = thought.passageText?.isEmpty == false
         NoteRow(presentation: presentation, badge: "想法", tint: nil,
-                chapter: thought.chapterTitle, date: thought.createdAt,
+                chapter: thought.chapterTitle, highlightKeyword: highlightKeyword, date: thought.createdAt,
                 copyLabel: hasPassage ? "复制原文和想法" : "复制想法", copyText: { thought.copyText },
                 deleteLabel: "删除想法", onDelete: onDelete, hasPassage: hasPassage) {
             VStack(alignment: .leading, spacing: 7) {
                 if let passage = thought.passageText, hasPassage {
-                    Text(verbatim: passage)
+                    Text(noteText: passage, keyword: highlightKeyword, colorScheme: colorScheme)
                         .font(.body)
                         .foregroundStyle(Color.primary.opacity(0.74))
                         .padding(.leading, 10)
@@ -89,18 +121,21 @@ struct ThoughtRow: View {
                             Capsule().fill(.secondary.opacity(0.4)).frame(width: 2)
                         }
                 }
-                Text(verbatim: thought.thoughtText)
+                Text(noteText: thought.thoughtText, keyword: highlightKeyword, colorScheme: colorScheme)
             }
         }
     }
 }
 
 private struct NoteRow<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     let presentation: NotePresentation
     let badge: String
     var badgeIcon: String? = nil
     let tint: Color?
     let chapter: String?
+    let highlightKeyword: String
     let date: Date?
     let copyLabel: String
     let copyText: () -> String
@@ -154,7 +189,7 @@ private struct NoteRow<Content: View>: View {
                     .background((tint ?? .accentColor).opacity(0.09), in: Capsule())
                     .fixedSize()
                 if presentation == .search, let chapter {
-                    Text(chapter)
+                    Text(noteText: chapter, keyword: highlightKeyword, colorScheme: colorScheme)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(chapter)

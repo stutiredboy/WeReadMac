@@ -1,3 +1,4 @@
+import Combine
 import CoreData
 import XCTest
 @testable import WeReadMac
@@ -15,11 +16,84 @@ final class NotesWindowModelTests: XCTestCase {
         }
     }
 
+    private func makeSearchStore() throws -> NotesStore {
+        let store = NotesStore(inMemory: true)
+        let context = store.viewContext
+        let book = Book(context: context)
+        book.bookId = "book"
+        book.createdAt = Date()
+        book.updatedAt = Date()
+        for text in ["拼音输入", "拼写", "English"] {
+            let note = Highlight(context: context)
+            note.highlightId = text
+            note.text = text
+            note.createdAt = Date()
+            note.capturedAt = Date()
+            note.book = book
+        }
+        try context.save()
+        return store
+    }
+
+    func testDefaultDebouncePublishesOnlyLastSearchInBurst() async throws {
+        let model = NotesWindowModel(store: try makeSearchStore())
+        model.refresh()
+        var updates: [[String]] = []
+        let observer = model.$results.dropFirst().sink { books in
+            updates.append(books.flatMap(\.highlights).map(\.text))
+        }
+        defer { observer.cancel() }
+
+        let start = ContinuousClock.now
+        for input in ["p", "pi", "pin", "拼", "拼音"] {
+            model.searchText = input
+        }
+        XCTAssertTrue(updates.isEmpty)
+        XCTAssertEqual(model.results.first?.totalCount, 3)
+        try await expectUpdate { !updates.isEmpty }
+        XCTAssertGreaterThanOrEqual(start.duration(to: .now), .milliseconds(140))
+        XCTAssertEqual(updates, [["拼音输入"]])
+    }
+
+    func testZeroDebounceRefreshesSynchronouslyAndSkipsRepeatedFieldValues() throws {
+        let model = NotesWindowModel(store: try makeSearchStore(), searchDebounce: .zero)
+        var counts: [Int] = []
+        let observer = model.$results.dropFirst().sink { counts.append($0.first?.totalCount ?? 0) }
+        defer { observer.cancel() }
+
+        model.searchText = "拼"
+        XCTAssertEqual(counts, [2])
+        model.searchText = "拼"
+        model.searchText = "English"
+        XCTAssertEqual(counts, [2, 1])
+        model.searchText = ""
+        model.searchText = ""
+        XCTAssertEqual(counts, [2, 1, 3])
+    }
+
+    func testClearingSearchRefreshesImmediatelyAndCancelsPendingInput() async throws {
+        let model = NotesWindowModel(store: try makeSearchStore())
+        model.searchText = "拼写"
+        try await expectUpdate { model.results.first?.totalCount == 1 }
+        var counts: [Int] = []
+        let observer = model.$results.dropFirst().sink { counts.append($0.first?.totalCount ?? 0) }
+        defer { observer.cancel() }
+
+        model.searchText = "English"
+        model.searchText = ""
+        XCTAssertEqual(counts, [3])
+        model.searchText = "拼"
+        model.searchText = " 　\n"
+        XCTAssertEqual(counts, [3, 3])
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(counts, [3, 3])
+    }
+
     func testBothWindowsFollowCaptureStyleMetadataAndDeletion() async throws {
         let store = NotesStore(inMemory: true)
         let capture = NotesCaptureService(store: store)
         let browse = NotesWindowModel(store: store)
-        let search = NotesWindowModel(store: store)
+        let search = NotesWindowModel(store: store, searchDebounce: .zero)
         browse.open(bookId: nil)
         search.searchText = "passage"
         let windows = [browse, search]

@@ -22,7 +22,7 @@ struct NotesListView: View {
                         .navigationSplitViewColumnWidth(min: 190, ideal: 225, max: 280)
                 } detail: {
                     if let book = model.selectedBook {
-                        BookDetailView(book: book) { model.pendingDeletion = $0 }
+                        BookDetailView(book: book, browseRequest: browseRequest) { model.pendingDeletion = $0 }
                             .id(book.id)
                     }
                 }
@@ -198,6 +198,7 @@ struct NotesListView: View {
 
 private struct BookDetailView: View {
     let book: BookNotes
+    let browseRequest: BrowseNotesRequest?
     let onDelete: (NSManagedObjectID) -> Void
     @State private var filter: BookNotes.Filter = .all
     @State private var selectedColorStyle: Int16?
@@ -205,7 +206,8 @@ private struct BookDetailView: View {
 
     var body: some View {
         let availableColorStyles = book.availableColorStyles
-        let chapters = book.chapters(filter: filter, colorStyle: selectedColorStyle, keyword: keyword)
+        let query = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chapters = book.chapters(filter: filter, colorStyle: selectedColorStyle, keyword: query)
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 14) {
@@ -247,6 +249,13 @@ private struct BookDetailView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
+            .onChange(of: browseRequest) { request in
+                // Opening the same book keeps this detail view alive, including its filters.
+                guard request?.bookId == book.id else { return }
+                filter = .all
+                selectedColorStyle = nil
+                keyword = ""
+            }
             .onChange(of: filter) { newFilter in
                 if newFilter == .thoughts { selectedColorStyle = nil }
             }
@@ -266,7 +275,7 @@ private struct BookDetailView: View {
                     LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                         ForEach(chapters) { chapter in
                             NoteSection(title: chapter.title, highlights: chapter.highlights, thoughts: chapter.thoughts,
-                                        presentation: .browse, onDelete: onDelete)
+                                        presentation: .browse, highlightKeyword: query, onDelete: onDelete)
                         }
                     }
                 }

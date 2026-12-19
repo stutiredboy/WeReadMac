@@ -2,6 +2,7 @@ import CoreData
 import SwiftUI
 
 struct NotesSearchView: View {
+    @Binding var browseRequest: BrowseNotesRequest?
     @StateObject private var model = NotesWindowModel()
 
     var body: some View {
@@ -9,26 +10,61 @@ struct NotesSearchView: View {
             NotesSearchField(prompt: "搜索笔记、章节或书名", text: $model.searchText)
                 .padding(12)
             Divider()
-            if model.results.isEmpty {
-                NotesEmptyState(isSearching: !model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                        ForEach(model.results) { result in
-                            NoteSection(title: result.title, highlights: result.highlights,
-                                        thoughts: result.thoughts, presentation: .search) {
-                                model.pendingDeletion = $0
-                            }
-                        }
-                    }
-                }
-                .id(model.searchText)
-                .background(Color(nsColor: .textBackgroundColor))
-            }
+            NotesSearchResults(model: model, browseRequest: $browseRequest)
         }
         .frame(minWidth: 500, minHeight: 400)
         .onAppear(perform: model.refresh)
         .modifier(NoteDeletionAlerts(model: model))
+    }
+}
+
+private struct NotesSearchResults: View {
+    // Subscribe only to results so editing the field doesn't reformat the visible rows.
+    let model: NotesWindowModel
+    @Binding var browseRequest: BrowseNotesRequest?
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var displayed = (keyword: "", books: [BookNotes]())
+
+    private enum ScrollTarget { case top }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    Color.clear.frame(height: 1).id(ScrollTarget.top)
+                    ForEach(displayed.books) { result in
+                        NoteSection(title: result.title, highlights: result.highlights,
+                                    thoughts: result.thoughts, presentation: .search,
+                                    highlightKeyword: displayed.keyword,
+                                    onOpenBook: {
+                                        browseRequest = BrowseNotesRequest(bookId: result.id)
+                                        openWindow(id: "notes-list")
+                                    },
+                                    onDelete: { model.pendingDeletion = $0 })
+                    }
+                }
+            }
+            .background(Color(nsColor: .textBackgroundColor))
+            .overlay {
+                if displayed.books.isEmpty {
+                    NotesEmptyState(isSearching: !displayed.keyword.isEmpty)
+                }
+            }
+            .onReceive(model.$results) { books in
+                let keyword = model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if keyword != displayed.keyword {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        proxy.scrollTo(ScrollTarget.top, anchor: .top)
+                    }
+                }
+                // Scroll against the old layout first. Shrinking a scrolled LazyVStack
+                // below its viewport in the same update can leave the new rows blank.
+                DispatchQueue.main.async {
+                    displayed = (keyword, books)
+                }
+            }
+        }
     }
 }
 
@@ -92,42 +128,55 @@ struct NotesEmptyState: View {
 }
 
 struct NoteSection: View {
+    @Environment(\.colorScheme) private var colorScheme
+
     let title: String
     let highlights: [BookNotes.HighlightItem]
     let thoughts: [BookNotes.ThoughtItem]
     let presentation: NotePresentation
+    var highlightKeyword = ""
+    var onOpenBook: (() -> Void)? = nil
     let onDelete: (NSManagedObjectID) -> Void
 
     var body: some View {
         let count = highlights.count + thoughts.count
         Section {
             ForEach(highlights) { highlight in
-                HighlightRow(highlight: highlight, presentation: presentation) { onDelete(highlight.id) }
+                HighlightRow(highlight: highlight, presentation: presentation,
+                             highlightKeyword: highlightKeyword) { onDelete(highlight.id) }
                     .overlay(alignment: .bottom) { Divider() }
                     .padding(.horizontal, 20)
             }
             ForEach(thoughts) { thought in
-                ThoughtRow(thought: thought, presentation: presentation) { onDelete(thought.id) }
+                ThoughtRow(thought: thought, presentation: presentation,
+                           highlightKeyword: highlightKeyword) { onDelete(thought.id) }
                     .overlay(alignment: .bottom) { Divider() }
                     .padding(.horizontal, 20)
             }
         } header: {
             HStack(alignment: .firstTextBaseline) {
-                Text(title)
+                Text(noteText: title, keyword: highlightKeyword, colorScheme: colorScheme)
                     .font(.headline)
+                    .accessibilityLabel("\(title)，\(count) 条笔记")
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Text("\(count) 条")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize()
+                    .accessibilityHidden(true)
+                if let onOpenBook {
+                    Button("浏览全书", action: onOpenBook)
+                        .buttonStyle(.link)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .help("在浏览笔记中查看此书")
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 9)
             .background(Color.primary.opacity(0.045))
             .background(Color(nsColor: .textBackgroundColor))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(title)，\(count) 条笔记")
-            .accessibilityAddTraits(.isHeader)
         }
     }
 }
