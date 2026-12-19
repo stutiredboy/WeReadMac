@@ -1,19 +1,32 @@
 import SwiftUI
 
-/// Maps WeRead `colorStyle` integer values to SwiftUI colors,
-/// matching the palette used by the WeRead web reader.
 enum HighlightColorPalette {
-    /// The web reader defines colors 1...5. Zero is the default state.
-    /// Zero, missing and unknown values all use the caller's default appearance.
+    // Keep the reader's original swatches for markers. Ink must also be legible
+    // on its own, including on a slightly tinted badge.
+    private static let swatches: [Int16: (reader: UInt32, light: UInt32, dark: UInt32)] = [
+        1: (0xF28B82, 0xC03630, 0xFF9E93),
+        2: (0xC49BE0, 0x793FA5, 0xD5ACF6),
+        3: (0x5BA8EE, 0x1766B2, 0x81C2FF),
+        4: (0x5EC477, 0x1D713A, 0x7CDA97),
+        5: (0xF2A84B, 0xA65405, 0xFFC06B)
+    ]
+
     static func color(forColorStyle colorStyle: Int16?) -> Color? {
-        guard let value = colorStyle else { return nil }
-        switch value {
-        case 1: return Color(red: 0xF2 / 255.0, green: 0x8B / 255.0, blue: 0x82 / 255.0) // 红
-        case 2: return Color(red: 0xC4 / 255.0, green: 0x9B / 255.0, blue: 0xE0 / 255.0) // 紫
-        case 3: return Color(red: 0x5B / 255.0, green: 0xA8 / 255.0, blue: 0xEE / 255.0) // 蓝
-        case 4: return Color(red: 0x5E / 255.0, green: 0xC4 / 255.0, blue: 0x77 / 255.0) // 绿
-        case 5: return Color(red: 0xF2 / 255.0, green: 0xA8 / 255.0, blue: 0x4B / 255.0) // 橙
-        default: return nil
-        }
+        guard let swatch = swatches[colorStyle ?? 0] else { return nil }
+        return rgb(swatch.reader)
+    }
+
+    static func foregroundColor(forColorStyle colorStyle: Int16?, colorScheme: ColorScheme) -> Color? {
+        guard let swatch = swatches[colorStyle ?? 0] else { return nil }
+        return rgb(colorScheme == .dark ? swatch.dark : swatch.light)
+    }
+
+    static func markerBackgroundColor(forColorStyle colorStyle: Int16?, colorScheme: ColorScheme) -> Color? {
+        color(forColorStyle: colorStyle)?.opacity(colorScheme == .dark ? 0.30 : 0.24)
+    }
+
+    private static func rgb(_ value: UInt32) -> Color {
+        Color(.sRGB, red: Double(value >> 16) / 255,
+              green: Double((value >> 8) & 0xff) / 255, blue: Double(value & 0xff) / 255)
     }
 }

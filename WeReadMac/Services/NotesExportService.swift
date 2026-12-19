@@ -1,5 +1,41 @@
 import CoreData
 import Foundation
+import UniformTypeIdentifiers
+
+enum NotesExportFormat: String {
+    case markdown = "md"
+    case json
+
+    var contentType: UTType {
+        switch self {
+        case .markdown: return UTType(filenameExtension: "md") ?? .plainText
+        case .json: return .json
+        }
+    }
+
+    func filename(bookTitle: String?, date: Date = Date()) -> String {
+        if let bookTitle {
+            return "\(Self.sanitizedTitle(bookTitle)) - 笔记.\(rawValue)"
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return "WeRead Notes - \(formatter.string(from: date)).\(rawValue)"
+    }
+
+    static func sanitizedTitle(_ title: String) -> String {
+        let invalid = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
+        let cleaned = title.components(separatedBy: invalid).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+        // Leave room for the suffix on volumes with a 255-byte component limit.
+        var result = ""
+        for character in cleaned {
+            guard result.utf8.count + character.utf8.count <= 220 else { break }
+            result.append(character)
+        }
+        return result.isEmpty ? "未知书籍" : result
+    }
+}
 
 final class NotesExportService {
     private let store: NotesStore
@@ -27,19 +63,15 @@ final class NotesExportService {
     private func markdownForBook(_ book: Book) -> String {
         var lines = [String]()
 
-        let allHighlights = book.visibleHighlights
-        let allThoughts = book.visibleThoughts
+        let notes = BookNotes(BookSearchResult(book: book, highlights: book.visibleHighlights, thoughts: book.visibleThoughts))
 
-        lines.append("# \(book.displayTitle)")
+        lines.append("# \(notes.title)")
         lines.append("")
-        lines.append("**作者**: \(book.displayAuthor)  ")
+        lines.append("**作者**: \(notes.author)  ")
         lines.append("**导出时间**: \(dateFormatter.string(from: Date()))  ")
-        lines.append("**划线数**: \(allHighlights.count) | **想法数**: \(allThoughts.count)")
+        lines.append("**划线数**: \(notes.highlights.count) | **想法数**: \(notes.thoughts.count)")
 
-        // Group by chapter
-        let chapters = groupByChapter(highlights: allHighlights, thoughts: allThoughts)
-
-        for chapter in chapters {
+        for chapter in notes.chapters() {
             lines.append("")
             lines.append("---")
             lines.append("")
@@ -51,11 +83,10 @@ final class NotesExportService {
 
                 for h in chapter.highlights {
                     lines.append("")
-                    lines.append("> \(h.text ?? "")")
+                    lines.append("> \(h.text)")
                     lines.append("> ")
-                    let typeName = displayNameForHighlightType(h.highlightType ?? "straight")
                     let date = h.createdAt.map { dateFormatter.string(from: $0) } ?? ""
-                    lines.append("> — *\(typeName)* · \(date)")
+                    lines.append("> — *\(h.typeName)* · \(date)")
                 }
             }
 
@@ -69,7 +100,7 @@ final class NotesExportService {
                         lines.append("> **原文**: \(passage)")
                         lines.append("> ")
                     }
-                    lines.append("> **想法**: \(t.thoughtText ?? "")")
+                    lines.append("> **想法**: \(t.thoughtText)")
                     lines.append("> ")
                     let date = t.createdAt.map { dateFormatter.string(from: $0) } ?? ""
                     lines.append("> — \(date)")
@@ -136,53 +167,6 @@ final class NotesExportService {
     }
 
     // MARK: - Helpers
-
-    private struct ChapterGroup {
-        let title: String
-        let chapterUid: String?
-        var highlights: [Highlight]
-        var thoughts: [Thought]
-    }
-
-    private func groupByChapter(highlights: [Highlight], thoughts: [Thought]) -> [ChapterGroup] {
-        var chapterMap: [String: ChapterGroup] = [:]
-        let unknownChapter = "未知章节"
-
-        for h in highlights {
-            let key = h.chapterUid ?? "unknown"
-            var group = chapterMap[key] ?? ChapterGroup(
-                title: h.chapterTitle ?? unknownChapter,
-                chapterUid: h.chapterUid,
-                highlights: [],
-                thoughts: []
-            )
-            group.highlights.append(h)
-            chapterMap[key] = group
-        }
-
-        for t in thoughts {
-            let key = t.chapterUid ?? "unknown"
-            var group = chapterMap[key] ?? ChapterGroup(
-                title: t.chapterTitle ?? unknownChapter,
-                chapterUid: t.chapterUid,
-                highlights: [],
-                thoughts: []
-            )
-            group.thoughts.append(t)
-            chapterMap[key] = group
-        }
-
-        return chapterMap.values.sorted { ($0.chapterUid ?? "") < ($1.chapterUid ?? "") }
-    }
-
-    func displayNameForHighlightType(_ type: String) -> String {
-        switch type {
-        case "marker": return "马克笔"
-        case "wavy": return "波浪线"
-        case "straight": return "直线"
-        default: return type
-        }
-    }
 
     private func jsonPrettyString(_ obj: Any) -> String? {
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) else { return nil }

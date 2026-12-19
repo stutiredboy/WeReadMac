@@ -117,4 +117,37 @@ final class NotesWindowModelTests: XCTestCase {
         XCTAssertEqual(search.searchText, "idea")
         XCTAssertEqual(browse.selectedBook?.totalCount, 1)
     }
+
+    func testBookFiltersMatchPassageThoughtAndResolvedChapterWithoutChangingExport() async throws {
+        let store = NotesStore(inMemory: true)
+        let capture = NotesCaptureService(store: store)
+        let model = NotesWindowModel(store: store)
+        let passage = String(repeating: "段落\n", count: 80) + "原文末尾"
+        let thought = String(repeating: "思考 ", count: 100) + "Résumé"
+        capture.processHighlight(payload: [
+            "bookId": "a", "chapterUid": 2, "chapterTitle": " 第二章 ", "markText": "山间散步"
+        ], rawMessage: [:])
+        capture.processThought(payload: [
+            "bookId": "a", "chapterUid": 2, "abstract": passage, "content": thought
+        ], rawMessage: [:])
+        capture.processThought(payload: ["bookId": "a", "content": "随想"], rawMessage: [:])
+        capture.processHighlight(payload: ["bookId": "a", "markText": "没有章节"], rawMessage: [:])
+        capture.processHighlight(payload: ["bookId": "b", "markText": "另一部书"], rawMessage: [:])
+        try await expectUpdate { model.results.count == 2 }
+        model.selectBook("a")
+        let book = try XCTUnwrap(model.selectedBook)
+        let chapters = book.chapters()
+        XCTAssertEqual(chapters.map(\.title), ["第二章", "未知章节"])
+        XCTAssertEqual(chapters.map(\.totalCount), [2, 2])
+        XCTAssertEqual(book.chapters(filter: .thoughts, keyword: "第二章").first?.thoughts.count, 1)
+        XCTAssertEqual(book.chapters(filter: .highlights, keyword: "散步").first?.highlights.first?.text, "山间散步")
+        XCTAssertTrue(book.chapters(filter: .highlights, keyword: "原文末尾").isEmpty)
+        let match = try XCTUnwrap(book.chapters(keyword: " 原文末尾\n").first?.thoughts.first)
+        XCTAssertEqual(book.chapters(keyword: "resume").first?.thoughts.first?.id, match.id)
+        XCTAssertEqual(match.copyText, "\(passage)\n\n\(thought)")
+        XCTAssertEqual(book.chapters(filter: .thoughts, keyword: "随想").first?.thoughts.first?.copyText, "随想")
+        XCTAssertEqual(model.selectedBookId, "a")
+        XCTAssertEqual(model.booksForExport(bookId: "a").first?.visibleHighlights.count, 2)
+        XCTAssertEqual(model.booksForExport(bookId: nil).count, 2)
+    }
 }

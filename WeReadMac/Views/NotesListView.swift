@@ -1,27 +1,34 @@
+import CoreData
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct NotesListView: View {
     @Binding var browseRequest: BrowseNotesRequest?
     @StateObject private var model = NotesWindowModel()
+    @State private var exportedURL: URL?
+    @State private var exportError: String?
 
     var body: some View {
-        NavigationSplitView {
-            bookSidebar
-        } detail: {
-            if let book = model.selectedBook {
-                bookDetailView(book)
-                    .id(book.id)
+        ZStack {
+            if model.results.isEmpty {
+                NotesEmptyState()
             } else {
-                Text("暂无笔记")
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                NavigationSplitView {
+                    bookSidebar
+                        .navigationSplitViewColumnWidth(min: 170, ideal: 210, max: 260)
+                } detail: {
+                    if let book = model.selectedBook {
+                        BookDetailView(book: book) { model.pendingDeletion = $0 }
+                            .id(book.id)
+                    }
+                }
             }
         }
-        .onAppear { openRequestedBook() }
-        .onChange(of: browseRequest) { request in
-            if request != nil { openRequestedBook() }
+        .navigationTitle("浏览笔记")
+        .onAppear {
+            if browseRequest == nil { model.refresh() }
+            else { openRequestedBook() }
         }
+        .onChange(of: browseRequest) { _ in openRequestedBook() }
         .modifier(NoteDeletionAlerts(model: model))
         .frame(minWidth: 700, minHeight: 500)
         .toolbar {
@@ -33,119 +40,185 @@ struct NotesListView: View {
             }
             ToolbarItem {
                 Menu {
-                    if let book = model.selectedBook {
-                        Button("导出为 Markdown…") { exportNotes(.markdown, book: book) }
-                        Button("导出为 JSON…") { exportNotes(.json, book: book) }
-                        Divider()
+                    Group {
+                        Button("导出当前书籍为 Markdown…") {
+                            if let book = model.selectedBook { exportNotes(.markdown, book: book) }
+                        }
+                        Button("导出当前书籍为 JSON…") {
+                            if let book = model.selectedBook { exportNotes(.json, book: book) }
+                        }
                     }
-                    Button("导出全部为 Markdown…") { exportNotes(.markdown) }
-                    Button("导出全部为 JSON…") { exportNotes(.json) }
+                    .disabled(model.selectedBook == nil)
+                    Divider()
+                    Button("导出全部书籍为 Markdown…") { exportNotes(.markdown) }
+                    Button("导出全部书籍为 JSON…") { exportNotes(.json) }
                 } label: {
                     Label("导出", systemImage: "square.and.arrow.up")
                 }
                 .disabled(model.results.isEmpty)
-                .accessibilityLabel("导出")
+                .accessibilityLabel("导出笔记")
+                .help("导出笔记")
+            }
+        }
+        .alert("笔记导出失败", isPresented: Binding(
+            get: { exportError != nil },
+            set: { if !$0 { exportError = nil } }
+        ), presenting: exportError) { _ in
+            Button("好", role: .cancel) {}
+        } message: { message in
+            Text(message)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let exportedURL {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text("已导出 \(exportedURL.lastPathComponent)")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("在访达中显示") {
+                        NSWorkspace.shared.activateFileViewerSelecting([exportedURL])
+                    }
+                    .fixedSize()
+                }
+                .padding(12)
+                .background(.bar)
+                .task(id: exportedURL) {
+                    try? await Task.sleep(for: .seconds(6))
+                    if !Task.isCancelled { self.exportedURL = nil }
+                }
             }
         }
     }
 
     private func openRequestedBook() {
-        model.open(bookId: browseRequest?.bookId)
+        // A reopened window can receive both onAppear and onChange for one request.
+        // Only the first callback should consume it and change the selection.
+        guard let request = browseRequest else { return }
         browseRequest = nil
+        model.open(bookId: request.bookId)
     }
 
     private var bookSidebar: some View {
         ScrollViewReader { proxy in
             List(model.results, selection: Binding(get: { model.selectedBookId }, set: model.selectBook)) { book in
                 HStack {
-                    VStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(book.title)
-                            .lineLimit(1)
+                            .font(.body.weight(.medium))
+                            .lineLimit(2)
                         Text(book.author)
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                     Spacer()
                     Text("\(book.totalCount)")
-                        .font(.caption)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.15))
-                        .cornerRadius(8)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
                 }
+                .padding(.vertical, 4)
                 .tag(book.id)
-                .accessibilityLabel("\(book.title)，\(book.totalCount) 条笔记")
+                .help(book.title)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(book.title)，\(book.author)，\(book.totalCount) 条笔记")
+                .accessibilityAddTraits(.isStaticText)
             }
             .listStyle(.sidebar)
-            .navigationTitle("书籍")
+            .onAppear {
+                if let id = model.selectedBookId { proxy.scrollTo(id) }
+            }
             .onChange(of: model.selectedBookId) { id in
                 if let id { proxy.scrollTo(id) }
             }
         }
     }
 
-    private func bookDetailView(_ book: BookNotes) -> some View {
-        List {
-            Section {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(book.title)
-                        .font(.title2)
-                        .fontWeight(.bold)
-                        .textSelection(.enabled)
-                    Text(book.author)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                        .textSelection(.enabled)
-                    Text("划线 \(book.highlights.count) 条 · 想法 \(book.thoughts.count) 条")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                .padding(.vertical, 4)
-            }
-
-            if !book.highlights.isEmpty {
-                Section("划线") {
-                    ForEach(book.highlights) { highlight in
-                        HighlightRow(highlight: highlight) { model.pendingDeletion = highlight.id }
-                    }
-                }
-            }
-            if !book.thoughts.isEmpty {
-                Section("想法") {
-                    ForEach(book.thoughts) { thought in
-                        ThoughtRow(thought: thought) { model.pendingDeletion = thought.id }
-                    }
-                }
-            }
-        }
-        .navigationTitle(book.title)
-    }
-
-    private enum ExportFormat {
-        case markdown
-        case json
-    }
-
-    private func exportNotes(_ format: ExportFormat, book: BookNotes? = nil) {
+    private func exportNotes(_ format: NotesExportFormat, book: BookNotes? = nil) {
+        exportedURL = nil
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.title = "导出笔记"
-        if let book {
-            panel.nameFieldStringValue = format == .markdown ? "\(book.title) - Notes.md" : "\(book.title) - Notes.json"
-        } else {
-            let dateStr = ISO8601DateFormatter().string(from: Date())
-            panel.nameFieldStringValue = format == .markdown ? "WeRead Notes - \(dateStr).md" : "WeRead Notes Export - \(dateStr).json"
-        }
-        panel.allowedContentTypes = format == .markdown ? [.plainText] : [.json]
+        panel.allowedContentTypes = [format.contentType]
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = format.filename(bookTitle: book?.title)
 
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         // Refetch after the modal run loop, in case a deletion merged while choosing the file.
         let books = model.booksForExport(bookId: book?.id)
-        guard !books.isEmpty else { return }
+        guard !books.isEmpty else {
+            exportError = "所选书籍已没有可导出的笔记。请刷新后重试。"
+            return
+        }
         let service = NotesExportService()
         let content = format == .markdown ? service.exportToMarkdown(books: books) : service.exportToJSON(books: books)
-        try? content.write(to: url, atomically: true, encoding: .utf8)
+        do {
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            exportedURL = url
+        } catch {
+            exportError = error.localizedDescription
+        }
+    }
+}
+
+private struct BookDetailView: View {
+    let book: BookNotes
+    let onDelete: (NSManagedObjectID) -> Void
+    @State private var filter: BookNotes.Filter = .all
+    @State private var keyword = ""
+
+    var body: some View {
+        let chapters = book.chapters(filter: filter, keyword: keyword)
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(book.title)
+                        .font(.title2.weight(.semibold))
+                        .lineLimit(2)
+                        .help(book.title)
+                        .textSelection(.enabled)
+                    HStack {
+                        Text(book.author)
+                            .lineLimit(1)
+                            .textSelection(.enabled)
+                        Spacer()
+                        Text("划线 \(book.highlights.count) 条 · 想法 \(book.thoughts.count) 条")
+                            .fixedSize()
+                    }
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 14) {
+                    Picker("笔记类型", selection: $filter) {
+                        ForEach(BookNotes.Filter.allCases, id: \.self) { type in
+                            Text(type.rawValue).tag(type)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    NotesSearchField(prompt: "搜索本书笔记或章节", text: $keyword)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            Divider()
+            if chapters.isEmpty {
+                NotesEmptyState(isSearching: true)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        ForEach(chapters) { chapter in
+                            NoteSection(title: chapter.title, highlights: chapter.highlights, thoughts: chapter.thoughts,
+                                        presentation: .browse, onDelete: onDelete)
+                        }
+                    }
+                }
+                .background(Color(nsColor: .textBackgroundColor))
+            }
+        }
     }
 }

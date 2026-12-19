@@ -97,4 +97,47 @@ final class HighlightColorStyleTests: XCTestCase {
             XCTAssertNotNil(HighlightColorPalette.color(forColorStyle: colorStyle), "colorStyle \(colorStyle)")
         }
     }
+
+    func testInkContrastAndMarkerOpacityInBothAppearances() throws {
+        func linear(_ channel: CGFloat) -> CGFloat {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+
+        for scheme in [ColorScheme.light, .dark] {
+            for style in Int16(1)...5 {
+                let description = "colorStyle \(style), \(scheme)"
+                let ink = try XCTUnwrap(HighlightColorPalette.foregroundColor(forColorStyle: style, colorScheme: scheme))
+                let color = try XCTUnwrap(NSColor(ink).usingColorSpace(.sRGB))
+                let luminance = 0.2126 * linear(color.redComponent)
+                    + 0.7152 * linear(color.greenComponent) + 0.0722 * linear(color.blueComponent)
+                XCTAssertEqual(color.alphaComponent, 1, description)
+                if scheme == .light {
+                    XCTAssertGreaterThanOrEqual(1.05 / (luminance + 0.05), 4.5, description)
+                } else {
+                    // Use #333333 to cover lighter dark surfaces as well as the #1E1E1E list.
+                    XCTAssertGreaterThanOrEqual((luminance + 0.05) / (linear(0x33 / 255) + 0.05), 6, description)
+                }
+
+                let marker = try XCTUnwrap(HighlightColorPalette.markerBackgroundColor(
+                    forColorStyle: style, colorScheme: scheme
+                ))
+                let background = try XCTUnwrap(NSColor(marker).usingColorSpace(.sRGB))
+                let original = try XCTUnwrap(HighlightColorPalette.color(forColorStyle: style))
+                let swatch = try XCTUnwrap(NSColor(original).usingColorSpace(.sRGB))
+                XCTAssertEqual(background.alphaComponent, scheme == .light ? 0.24 : 0.30, accuracy: 0.001, description)
+                XCTAssertEqual(background.redComponent, swatch.redComponent, accuracy: 0.001, description)
+                XCTAssertEqual(background.greenComponent, swatch.greenComponent, accuracy: 0.001, description)
+                XCTAssertEqual(background.blueComponent, swatch.blueComponent, accuracy: 0.001, description)
+            }
+        }
+    }
+
+    func testUncoloredHistoricalNotesKeepSystemAppearance() {
+        for style: Int16? in [nil, 0, -1, 6, 99] {
+            for scheme in [ColorScheme.light, .dark] {
+                XCTAssertNil(HighlightColorPalette.foregroundColor(forColorStyle: style, colorScheme: scheme))
+                XCTAssertNil(HighlightColorPalette.markerBackgroundColor(forColorStyle: style, colorScheme: scheme))
+            }
+        }
+    }
 }

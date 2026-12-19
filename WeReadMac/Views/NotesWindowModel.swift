@@ -1,48 +1,6 @@
 import Combine
 import CoreData
 
-// SwiftUI can keep an old row alive while diffing a list or presenting an alert.
-// Copy display values on the view context and resolve IDs again only for actions.
-struct BookNotes: Identifiable {
-    struct HighlightItem: Identifiable {
-        let id: NSManagedObjectID
-        let text: String
-        let highlightType: String?
-        let colorStyle: Int16?
-        let chapterTitle: String?
-        let createdAt: Date?
-    }
-
-    struct ThoughtItem: Identifiable {
-        let id: NSManagedObjectID
-        let thoughtText: String
-        let passageText: String?
-        let chapterTitle: String?
-        let createdAt: Date?
-    }
-
-    let id: String
-    let title: String
-    let author: String
-    let highlights: [HighlightItem]
-    let thoughts: [ThoughtItem]
-    var totalCount: Int { highlights.count + thoughts.count }
-
-    init(_ result: BookSearchResult) {
-        id = result.id
-        title = result.book.displayTitle
-        author = result.book.displayAuthor
-        highlights = result.highlights.map {
-            HighlightItem(id: $0.objectID, text: $0.text ?? "", highlightType: $0.highlightType,
-                          colorStyle: $0.colorStyle?.int16Value, chapterTitle: $0.chapterTitle, createdAt: $0.createdAt)
-        }
-        thoughts = result.thoughts.map {
-            ThoughtItem(id: $0.objectID, thoughtText: $0.thoughtText ?? "", passageText: $0.passageText,
-                        chapterTitle: $0.chapterTitle, createdAt: $0.createdAt)
-        }
-    }
-}
-
 @MainActor
 final class NotesWindowModel: ObservableObject {
     @Published private(set) var results: [BookNotes] = []
