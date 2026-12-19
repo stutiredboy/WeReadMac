@@ -177,9 +177,49 @@ final class InterceptJSTests: XCTestCase {
             respond = async () => json({ removed: ['id'] });
             await window.fetch(url);
             await tick();
-            return messages.map(m => m.type + '/' + (m.body.removed ? m.body.removed[0] : m.body.updated[0].markText));
+            return messages.map(m => m.type + '/' + (m.type === 'readingBook' ? m.body.bookId :
+                m.body.removed ? m.body.removed[0] : m.body.updated[0].markText));
             """)
-        XCTAssertEqual(result, ["bookmarkList/YWJjZGVm", "bookmarkList/id"])
+        XCTAssertEqual(result, ["readingBook/b", "bookmarkList/YWJjZGVm", "readingBook/b", "bookmarkList/id"])
+    }
+
+    @MainActor
+    func testReadingContextPrecedesEmptyDeltaAndStaysBoundToRequestPage() async throws {
+        let result = try await runInterceptor("""
+            const xhr = new XMLHttpRequest();
+            xhr.start('/web/book/bookmarklist', { bookId: 123 });
+            const beforeResponse = messages.length;
+            xhr.finish(200, { updated: [] });
+            xhr.start('/web/book/addBookmark', { bookId: '123', markText: 'text' });
+            window.location.pathname = '/web/reader/next';
+            xhr.finish(200, {});
+            await window.fetch('/web/book/bookmarklist?bookId=CB_next');
+            window.location.pathname = '/web/shelf';
+            await window.fetch('/web/book/bookmarklist?bookId=other');
+            await tick();
+            return [String(beforeResponse), ...messages.map(m => m.type + '/' + m.body.bookId + m.readerPath)];
+            """)
+        XCTAssertEqual(result, ["1", "readingBook/123/web/reader/test", "highlight/123/web/reader/test",
+                                "readingBook/CB_next/web/reader/next"])
+    }
+
+    @MainActor
+    func testReaderStateRejectsLateResponsesAndClearsOnExit() throws {
+        let reader = ReaderState()
+        let first = try XCTUnwrap(URL(string: "https://weread.qq.com/web/reader/first"))
+        let second = try XCTUnwrap(URL(string: "https://weread.qq.com/web/reader/second"))
+        reader.update(from: first)
+        reader.recordBook("a", from: first.path)
+        XCTAssertEqual(reader.currentBookId, "a")
+        reader.update(from: second)
+        XCTAssertNil(reader.currentBookId)
+        reader.recordBook("b", from: second.path)
+        reader.recordBook("a", from: first.path)
+        XCTAssertEqual(reader.currentBookId, "b")
+        reader.update(from: URL(string: "https://weread.qq.com/web/shelf"))
+        reader.recordBook("b", from: second.path)
+        XCTAssertFalse(reader.isReaderView)
+        XCTAssertNil(reader.currentBookId)
     }
 
     @MainActor

@@ -1,6 +1,34 @@
 import CoreData
 import os
 
+extension Book {
+    var displayTitle: String { Self.nonBlank(title) ?? "未知书籍" }
+    var displayAuthor: String { Self.nonBlank(author) ?? "未知作者" }
+
+    private static func nonBlank(_ value: String?) -> String? {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func fillMissingMetadata(title: String?, author: String?) {
+        if Self.nonBlank(self.title) == nil, let title = Self.nonBlank(title) { self.title = title }
+        if Self.nonBlank(self.author) == nil, let author = Self.nonBlank(author) { self.author = author }
+    }
+
+    // Browsing, blank searches and both export formats must agree on visible notes.
+    var visibleHighlights: [Highlight] {
+        (highlights?.allObjects as? [Highlight] ?? [])
+            .filter { !$0.isDeleted && !$0.serverDeleted }
+            .sorted { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
+    }
+
+    var visibleThoughts: [Thought] {
+        (thoughts?.allObjects as? [Thought] ?? [])
+            .filter { !$0.isDeleted && !$0.serverDeleted }
+            .sorted { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
+    }
+}
+
 final class NotesStore {
     static let shared = NotesStore()
 

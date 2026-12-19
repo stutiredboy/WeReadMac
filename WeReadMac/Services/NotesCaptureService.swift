@@ -194,12 +194,7 @@ final class NotesCaptureService {
                 return
             }
 
-            if let title = payload["title"] as? String, !title.isEmpty, book.title?.isEmpty != false {
-                book.title = title
-            }
-            if let author = payload["author"] as? String, !author.isEmpty, book.author?.isEmpty != false {
-                book.author = author
-            }
+            book.fillMissingMetadata(title: payload["title"] as? String, author: payload["author"] as? String)
             if let cover = payload["cover"] as? String, !cover.isEmpty, book.coverURL?.isEmpty != false {
                 book.coverURL = cover
             }
@@ -329,12 +324,7 @@ final class NotesCaptureService {
 
         if let existing = try context.fetch(request).first {
             // Enrich metadata if we now have better data
-            if let title = payload["bookTitle"] as? String, !title.isEmpty, existing.title?.isEmpty != false {
-                existing.title = title
-            }
-            if let author = payload["bookAuthor"] as? String, !author.isEmpty, existing.author?.isEmpty != false {
-                existing.author = author
-            }
+            existing.fillMissingMetadata(title: payload["bookTitle"] as? String, author: payload["bookAuthor"] as? String)
             return existing
         }
 
@@ -348,7 +338,7 @@ final class NotesCaptureService {
         return book
     }
 
-    private func extractBookId(from payload: [String: Any]) -> String? {
+    func extractBookId(from payload: [String: Any]) -> String? {
         guard let id = stringValue(payload["bookId"]), !id.isEmpty else { return nil }
         return id
     }

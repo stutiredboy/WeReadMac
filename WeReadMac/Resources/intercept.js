@@ -35,13 +35,14 @@
         return null;
     }
 
-    function sendToNative(type, url, method, body) {
+    function sendToNative(type, url, method, body, readerPath) {
         try {
             if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.notesCapture) {
                 window.webkit.messageHandlers.notesCapture.postMessage({
                     type: type,
                     url: url,
                     method: method,
+                    readerPath: readerPath || '',
                     timestamp: Date.now(),
                     body: body
                 });
@@ -102,7 +103,7 @@
     var bookInfoCache = Object.create(null);
     var chapterCache = Object.create(null);
 
-    async function fetchBookInfo(bookId) {
+    async function fetchBookInfo(bookId, readerPath) {
         if (!bookId || bookInfoCache[bookId]) return;
         bookInfoCache[bookId] = true;
         var infoUrl = '/web/book/info?bookId=' + encodeURIComponent(bookId);
@@ -120,7 +121,7 @@
                 cover: info.cover || '',
                 publisher: info.publisher || '',
                 isbn: info.isbn || ''
-            });
+            }, readerPath);
         } catch (e) {
             delete bookInfoCache[bookId];
         }
@@ -158,30 +159,36 @@
         }
     }
 
-    function sendAnnotation(type, url, method, body) {
+    function sendAnnotation(type, url, method, body, readerPath) {
         var chapters = chapterCache[body.bookId];
         if (!body.chapterTitle && chapters && chapters[body.chapterUid]) {
             body.chapterTitle = chapters[body.chapterUid];
         }
-        sendToNative(type, url, method, body);
+        sendToNative(type, url, method, body, readerPath);
         // Enqueue the annotation before even a very fast metadata response.
         if (type === 'highlight' || type === 'thought') {
-            fetchBookInfo(body.bookId);
+            fetchBookInfo(body.bookId, readerPath);
             fetchChapterInfos(body.bookId);
         }
     }
 
     // Return a callback for a confirmed response, or null for requests we can ignore.
-    function prepareCapture(url, method, rawBody) {
+    function prepareCapture(url, method, rawBody, readerPath) {
         if (!isWeReadURL(url)) return null;
         var path = url.split(/[?#]/, 1)[0].toLowerCase();
         if (path.includes('bookmarklist')) {
+            // A reader can have local notes even when this delta is empty or still in flight.
+            if (readerPath.startsWith('/web/reader/')) {
+                var bookId = new URL(url, window.location).searchParams.get('bookId')
+                    || (tryParseJSON(rawBody) || {}).bookId;
+                if (bookId) sendToNative('readingBook', url, method, { bookId: bookId }, readerPath);
+            }
             return function(data) {
                 var updated = Array.isArray(data.updated) ? data.updated : [];
                 if (!updated.length && !(Array.isArray(data.removed) && data.removed.length)) return;
                 // Each response can carry a different delta, including just removals.
-                sendToNative('bookmarkList', url, method, data);
-                if (updated[0]) fetchBookInfo(updated[0].bookId);
+                sendToNative('bookmarkList', url, method, data, readerPath);
+                if (updated[0]) fetchBookInfo(updated[0].bookId, readerPath);
             };
         }
         if (method === 'GET' || method === 'HEAD') return null;
@@ -194,7 +201,7 @@
 
         // Keep local thought capture independent of the later reviewId assignment.
         if (type === 'thought' || type === 'updateThought') {
-            sendAnnotation(type, url, method, body);
+            sendAnnotation(type, url, method, body, readerPath);
             if (type !== 'thought' || !/review.*add/.test(path)) return null;
             return function(data) {
                 if (!data.reviewId) return;
@@ -208,7 +215,7 @@
             if (type === 'highlight' && data.bookmark && data.bookmark.bookmarkId) {
                 body.bookmarkId = String(data.bookmark.bookmarkId);
             }
-            sendAnnotation(type, url, method, body);
+            sendAnnotation(type, url, method, body, readerPath);
         };
     }
 
@@ -240,7 +247,7 @@
     };
 
     XMLHttpRequest.prototype.send = function(data) {
-        this.__wr_capture = prepareCapture(this.__wr_url || '', this.__wr_method, data);
+        this.__wr_capture = prepareCapture(this.__wr_url || '', this.__wr_method, data, window.location.pathname);
         if (this.__wr_capture) this.addEventListener('load', onLoad, { once: true });
         return origSend.apply(this, arguments);
     };
@@ -252,19 +259,20 @@
         var url = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
         var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
         var rawBody = init && init.body;
+        var readerPath = window.location.pathname;
         var capture;
         if (rawBody == null && input && typeof input.clone === 'function' &&
             method !== 'GET' && method !== 'HEAD' && isWeReadURL(url)) {
             // Clone before fetch consumes the original Request stream.
             try {
                 capture = input.clone().text().then(function(text) {
-                    return prepareCapture(url, method, text);
+                    return prepareCapture(url, method, text, readerPath);
                 }).catch(function() { return null; });
             } catch (e) {
                 // Leave a used or locked Request to the page's fetch implementation.
             }
         } else {
-            capture = prepareCapture(url, method, rawBody);
+            capture = prepareCapture(url, method, rawBody, readerPath);
         }
 
         var result = origFetch.apply(this, arguments);

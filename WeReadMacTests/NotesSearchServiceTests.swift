@@ -78,6 +78,14 @@ final class NotesSearchServiceTests: XCTestCase {
         h3.serverDeleted = true
         h3.book = book2
 
+        let t2 = Thought(context: context)
+        t2.thoughtId = "t2"
+        t2.thoughtText = "Deleted thought"
+        t2.createdAt = Date()
+        t2.capturedAt = Date()
+        t2.serverDeleted = true
+        t2.book = book1
+
         store.saveContext(context)
     }
 
@@ -113,8 +121,28 @@ final class NotesSearchServiceTests: XCTestCase {
     }
 
     func testSearchExcludesServerDeletedItems() {
-        let results = searchService.search(keyword: "deleted")
-        XCTAssertTrue(results.isEmpty || results.allSatisfy { $0.highlights.allSatisfy { !$0.serverDeleted } })
+        XCTAssertTrue(searchService.search(keyword: "deleted").isEmpty)
+    }
+
+    func testAllNotesAndBlankSearchExcludeDeletedHighlightsAndThoughts() {
+        for results in [searchService.allNotes(), searchService.search(keyword: ""),
+                        searchService.search(keyword: "  \n ")] {
+            XCTAssertEqual(results.count, 2)
+            XCTAssertEqual(results.flatMap(\.highlights).compactMap(\.highlightId).sorted(), ["h1", "h2"])
+            XCTAssertEqual(results.flatMap(\.thoughts).compactMap(\.thoughtId), ["t1"])
+        }
+    }
+
+    func testAllNotesOmitsBookWithOnlyServerDeletedNotes() throws {
+        let context = store.viewContext
+        let book = try XCTUnwrap(try context.fetch(Book.fetchRequest()).first { $0.bookId == "b1" })
+        for highlight in book.highlights as? Set<Highlight> ?? [] { highlight.serverDeleted = true }
+        for thought in book.thoughts as? Set<Thought> ?? [] { thought.serverDeleted = true }
+        try context.save()
+
+        XCTAssertEqual(searchService.allNotes().map(\.id), ["b2"])
+        XCTAssertTrue(searchService.allNotes(bookFilter: book).isEmpty)
+        XCTAssertEqual(searchService.search(keyword: "").map(\.id), ["b2"])
     }
 
     func testEmptySearchReturnsAllNotes() {
@@ -130,6 +158,17 @@ final class NotesSearchServiceTests: XCTestCase {
     func testAllNotesReturnsAllBooks() {
         let results = searchService.allNotes()
         XCTAssertEqual(results.count, 2)
+    }
+
+    func testEqualTitlesAndUpdateTimesHaveStableBookOrder() throws {
+        let context = store.viewContext
+        for book in try context.fetch(Book.fetchRequest()) {
+            book.title = "Shared title"
+            book.updatedAt = Date(timeIntervalSince1970: 10)
+        }
+        try context.save()
+        XCTAssertEqual(searchService.allNotes().map(\.id), ["b1", "b2"])
+        XCTAssertEqual(searchService.search(keyword: "Shared").map(\.id), ["b1", "b2"])
     }
 
     func testSearchResultsGroupedByBook() {

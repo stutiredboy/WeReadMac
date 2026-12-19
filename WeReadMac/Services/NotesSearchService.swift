@@ -5,7 +5,7 @@ struct BookSearchResult: Identifiable {
     let highlights: [Highlight]
     let thoughts: [Thought]
 
-    var id: String { book.bookId ?? UUID().uuidString }
+    var id: String { book.bookId ?? book.objectID.uriRepresentation().absoluteString }
     var totalCount: Int { highlights.count + thoughts.count }
 }
 
@@ -37,17 +37,17 @@ final class NotesSearchService {
         if let bookFilter {
             bookRequest.predicate = NSPredicate(format: "bookId == %@", bookFilter.bookId ?? "")
         }
-        bookRequest.sortDescriptors = [NSSortDescriptor(key: "updatedAt", ascending: false)]
+        bookRequest.sortDescriptors = [
+            NSSortDescriptor(key: "updatedAt", ascending: false),
+            NSSortDescriptor(key: "bookId", ascending: true)
+        ]
+        bookRequest.relationshipKeyPathsForPrefetching = ["highlights", "thoughts"]
 
         guard let books = try? ctx.fetch(bookRequest) else { return [] }
 
         return books.compactMap { book in
-            let highlights = (book.highlights?.allObjects as? [Highlight])?.sorted {
-                ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast)
-            } ?? []
-            let thoughts = (book.thoughts?.allObjects as? [Thought])?.sorted {
-                ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast)
-            } ?? []
+            let highlights = book.visibleHighlights
+            let thoughts = book.visibleThoughts
 
             guard !highlights.isEmpty || !thoughts.isEmpty else { return nil }
             return BookSearchResult(book: book, highlights: highlights, thoughts: thoughts)
@@ -105,6 +105,10 @@ final class NotesSearchService {
 
         return bookMap.values.map { entry in
             BookSearchResult(book: entry.book, highlights: entry.highlights, thoughts: entry.thoughts)
-        }.sorted { ($0.book.title ?? "") < ($1.book.title ?? "") }
+        }.sorted {
+            let lhs = $0.book.displayTitle
+            let rhs = $1.book.displayTitle
+            return lhs == rhs ? $0.id < $1.id : lhs < rhs
+        }
     }
 }
