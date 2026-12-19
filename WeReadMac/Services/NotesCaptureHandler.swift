@@ -25,6 +25,8 @@ final class NotesCaptureHandler: NSObject, WKScriptMessageHandler {
         switch type {
         case "highlight":
             captureService.processHighlight(payload: payload, rawMessage: body)
+        case "updateHighlight":
+            captureService.processUpdateHighlight(payload: payload)
         case "deleteHighlight":
             captureService.processDeleteHighlight(payload: payload)
         case "thought":

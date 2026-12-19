@@ -41,10 +41,45 @@ final class NotesCaptureService {
             highlight.capturedAt = Date()
             highlight.rawPayload = self.jsonString(from: payload)
             highlight.serverDeleted = false
+            if let styleInt = payload["style"] as? Int {
+                highlight.styleRaw = NSNumber(value: styleInt)
+            }
+            if let colorInt = payload["colorStyle"] as? Int {
+                highlight.colorStyle = NSNumber(value: colorInt)
+            }
             highlight.book = book
 
             self.store.saveContext(context)
             self.logger.info("Captured highlight: \(highlight.highlightId ?? "unknown")")
+        }
+    }
+
+    func processUpdateHighlight(payload: [String: Any]) {
+        let context = store.newBackgroundContext()
+        context.perform {
+            guard let bookmarkId = payload["bookmarkId"] as? String, !bookmarkId.isEmpty else {
+                self.logger.warning("updateHighlight payload missing bookmarkId")
+                return
+            }
+
+            let request: NSFetchRequest<Highlight> = Highlight.fetchRequest()
+            request.predicate = NSPredicate(format: "highlightId == %@", bookmarkId)
+
+            guard let highlight = try? context.fetch(request).first else {
+                self.logger.info("updateHighlight: no local highlight for \(bookmarkId)")
+                return
+            }
+
+            if let styleInt = payload["style"] as? Int {
+                highlight.styleRaw = NSNumber(value: styleInt)
+                highlight.highlightType = self.mapHighlightStyle(styleInt)
+            }
+            if let colorInt = payload["colorStyle"] as? Int {
+                highlight.colorStyle = NSNumber(value: colorInt)
+            }
+
+            self.store.saveContext(context)
+            self.logger.info("Updated highlight style/color: \(bookmarkId)")
         }
     }
 
