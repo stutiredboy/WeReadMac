@@ -1,3 +1,4 @@
+import CoreData
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -10,6 +11,7 @@ struct NotesListView: View {
     @State private var thoughtToDelete: Thought?
     @State private var showDeleteHighlightAlert = false
     @State private var showDeleteThoughtAlert = false
+    @State private var deleteWarning: String?
     private let searchService = NotesSearchService()
     private let exportService = NotesExportService()
     private let deleteService = NotesDeleteService()
@@ -27,15 +29,42 @@ struct NotesListView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 700, minHeight: 500)
         .onAppear { refreshBooks() }
+        // Refresh as soon as the local save merges, even while the POST is pending.
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSManagedObjectContext.didMergeChangesObjectIDsNotification,
+            object: NotesStore.shared.viewContext
+        )) { change in
+            if change.userInfo?[NSDeletedObjectIDsKey] != nil {
+                refreshBooks()
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let deleteWarning {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text(deleteWarning)
+                    Spacer()
+                    Button {
+                        self.deleteWarning = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("关闭删除提示")
+                }
+                .padding(12)
+                .background(.bar)
+            }
+        }
+        .frame(minWidth: 700, minHeight: 500)
         .alert("确定要删除这条划线吗？", isPresented: $showDeleteHighlightAlert) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) {
                 if let highlight = highlightToDelete {
-                    deleteService.deleteHighlight(highlight) {
-                        refreshBooks()
-                    }
+                    deleteWarning = nil
+                    deleteService.deleteHighlight(highlight, completion: handleDeleteResult)
                 }
             }
         } message: {
@@ -45,9 +74,8 @@ struct NotesListView: View {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) {
                 if let thought = thoughtToDelete {
-                    deleteService.deleteThought(thought) {
-                        refreshBooks()
-                    }
+                    deleteWarning = nil
+                    deleteService.deleteThought(thought, completion: handleDeleteResult)
                 }
             }
         } message: {
@@ -141,6 +169,17 @@ struct NotesListView: View {
             }
         }
         .navigationTitle(result.book.title ?? "")
+    }
+
+    private func handleDeleteResult(_ result: NotesDeleteResult) {
+        switch result {
+        case .deletedBoth:
+            break
+        case .deletedLocallyOnly(let reason):
+            deleteWarning = "已从本地移除，但未能确认微信读书已同步删除。\(reason)"
+        case .failedLocally:
+            deleteWarning = "本地删除失败，未向微信读书发送删除请求。请重试。"
+        }
     }
 
     private func refreshBooks() {
