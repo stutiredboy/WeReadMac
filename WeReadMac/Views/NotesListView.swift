@@ -5,6 +5,7 @@ struct NotesListView: View {
     @Binding var browseRequest: BrowseNotesRequest?
     @StateObject private var model = NotesWindowModel()
     @State private var bookFilterText = ""
+    @State private var detailResetToken = UUID()
     @State private var exportedURL: URL?
     @State private var exportError: String?
 
@@ -22,7 +23,7 @@ struct NotesListView: View {
                         .navigationSplitViewColumnWidth(min: 190, ideal: 225, max: 280)
                 } detail: {
                     if let book = model.selectedBook {
-                        BookDetailView(book: book, browseRequest: browseRequest) { model.pendingDeletion = $0 }
+                        BookDetailView(book: book, resetToken: detailResetToken) { model.pendingDeletion = $0 }
                             .id(book.id)
                     }
                 }
@@ -103,6 +104,8 @@ struct NotesListView: View {
         guard let request = browseRequest else { return }
         browseRequest = nil
         bookFilterText = ""
+        // Reopening the same book keeps its detail view alive after the request is consumed.
+        detailResetToken = UUID()
         model.open(bookId: request.bookId)
     }
 
@@ -198,7 +201,7 @@ struct NotesListView: View {
 
 private struct BookDetailView: View {
     let book: BookNotes
-    let browseRequest: BrowseNotesRequest?
+    let resetToken: UUID
     let onDelete: (NSManagedObjectID) -> Void
     @State private var filter: BookNotes.Filter = .all
     @State private var selectedColorStyle: Int16?
@@ -240,7 +243,7 @@ private struct BookDetailView: View {
                         .labelsHidden()
                         .pickerStyle(.segmented)
                         .fixedSize()
-                        NotesSearchField(prompt: "搜索本书笔记或章节", text: $keyword)
+                        NotesSearchField(prompt: "搜索本书笔记或章节", text: $keyword, isFindTarget: true)
                             .frame(minWidth: 220, maxWidth: .infinity)
                     }
                     if !availableColorStyles.isEmpty {
@@ -252,9 +255,7 @@ private struct BookDetailView: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
-            .onChange(of: browseRequest) { request in
-                // Opening the same book keeps this detail view alive, including its filters.
-                guard request?.bookId == book.id else { return }
+            .onChange(of: resetToken) { _ in
                 filter = .all
                 selectedColorStyle = nil
                 keyword = ""

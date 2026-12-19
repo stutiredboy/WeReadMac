@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct WeReadMacApp: App {
     @State private var browseRequest: BrowseNotesRequest?
+    @State private var searchFocusTrigger = 0
 
     var body: some Scene {
         WindowGroup {
@@ -28,7 +29,7 @@ struct WeReadMacApp: App {
 
                 Divider()
 
-                NotesMenuButtons(browseRequest: $browseRequest)
+                NotesMenuButtons(browseRequest: $browseRequest, searchFocusTrigger: $searchFocusTrigger)
             }
         }
 
@@ -37,7 +38,7 @@ struct WeReadMacApp: App {
         }
 
         Window("搜索笔记", id: "notes-search") {
-            NotesSearchView(browseRequest: $browseRequest)
+            NotesSearchView(browseRequest: $browseRequest, focusTrigger: searchFocusTrigger)
         }
         .defaultSize(width: 600, height: 500)
 
@@ -59,9 +60,12 @@ struct NotesMenuButtons: View {
     @Environment(\.openWindow) private var openWindow
     @FocusedObject private var readerState: ReaderState?
     @Binding var browseRequest: BrowseNotesRequest?
+    @Binding var searchFocusTrigger: Int
 
     var body: some View {
         Button("搜索笔记") {
+            // Bringing an existing window forward doesn't call onAppear again.
+            searchFocusTrigger += 1
             openWindow(id: "notes-search")
         }
         .keyboardShortcut("n", modifiers: [.command, .shift])
