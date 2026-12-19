@@ -52,6 +52,24 @@ final class NotesStoreTests: XCTestCase {
         XCTAssertEqual(results?.first?.title, "Test Book")
     }
 
+    func testBookDisplayNamesHandleMissingBlankAndNormalValues() {
+        let book = Book(context: store.viewContext)
+        for value in [nil, "", " \n\t　"] as [String?] {
+            book.title = value
+            book.author = value
+            XCTAssertEqual(book.displayTitle, "未知书籍")
+            XCTAssertEqual(book.displayAuthor, "未知作者")
+        }
+        book.title = "Swift Programming"
+        book.author = "Apple Developer"
+        XCTAssertEqual(book.displayTitle, "Swift Programming")
+        XCTAssertEqual(book.displayAuthor, "Apple Developer")
+        book.title = " 书名 \n"
+        book.author = "\n 作者 "
+        XCTAssertEqual(book.displayTitle, "书名")
+        XCTAssertEqual(book.displayAuthor, "作者")
+    }
+
     func testSaveHighlightWithBookRelationship() {
         let context = store.viewContext
         let book = Book(context: context)

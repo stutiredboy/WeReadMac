@@ -2,9 +2,11 @@ import SwiftUI
 
 @main
 struct WeReadMacApp: App {
+    @State private var browseRequest: BrowseNotesRequest?
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(browseRequest: $browseRequest)
         }
         .defaultSize(width: 1200, height: 800)
         .commands {
@@ -26,7 +28,7 @@ struct WeReadMacApp: App {
 
                 Divider()
 
-                NotesMenuButtons()
+                NotesMenuButtons(browseRequest: $browseRequest)
             }
         }
 
@@ -40,15 +42,22 @@ struct WeReadMacApp: App {
         .defaultSize(width: 600, height: 500)
 
         Window("浏览笔记", id: "notes-list") {
-            NotesListView()
+            NotesListView(browseRequest: $browseRequest)
         }
         .defaultSize(width: 800, height: 600)
     }
 }
 
+// Each invocation is distinct even when the same reader reopens the existing window.
+struct BrowseNotesRequest: Equatable {
+    let id = UUID()
+    let bookId: String?
+}
+
 /// Extracted into a View so we can use @Environment(\.openWindow)
 struct NotesMenuButtons: View {
     @Environment(\.openWindow) private var openWindow
+    @Binding var browseRequest: BrowseNotesRequest?
 
     var body: some View {
         Button("搜索笔记") {
@@ -57,6 +66,7 @@ struct NotesMenuButtons: View {
         .keyboardShortcut("n", modifiers: [.command, .shift])
 
         Button("浏览笔记") {
+            browseRequest = BrowseNotesRequest(bookId: nil)
             openWindow(id: "notes-list")
         }
     }

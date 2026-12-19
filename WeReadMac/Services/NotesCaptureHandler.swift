@@ -4,12 +4,15 @@ import os
 final class NotesCaptureHandler: NSObject, WKScriptMessageHandler {
     private let logger = Logger(subsystem: "com.wereadmac.app", category: "NotesCaptureHandler")
     private let captureService: NotesCaptureService
+    private weak var readerState: ReaderState?
 
-    init(captureService: NotesCaptureService) {
+    init(captureService: NotesCaptureService, readerState: ReaderState? = nil) {
         self.captureService = captureService
+        self.readerState = readerState
         super.init()
     }
 
+    @MainActor
     func userContentController(
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
@@ -22,7 +25,18 @@ final class NotesCaptureHandler: NSObject, WKScriptMessageHandler {
 
         let payload = body["body"] as? [String: Any] ?? [:]
 
+        if message.frameInfo.isMainFrame, let readerState,
+           ["readingBook", "bookmarkList", "bookInfo", "highlight", "thought"].contains(type) {
+            let firstBookmark = (payload["updated"] as? [[String: Any]])?.first
+            if let id = captureService.extractBookId(from: payload)
+                ?? firstBookmark.flatMap(captureService.extractBookId) {
+                readerState.recordBook(id, from: body["readerPath"] as? String)
+            }
+        }
+
         switch type {
+        case "readingBook":
+            break
         case "highlight":
             captureService.processHighlight(payload: payload, rawMessage: body)
         case "updateHighlight":

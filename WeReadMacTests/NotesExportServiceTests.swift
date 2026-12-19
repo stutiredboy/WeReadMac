@@ -84,6 +84,21 @@ final class NotesExportServiceTests: XCTestCase {
         XCTAssertTrue(md.contains("Export Author"))
     }
 
+    func testBothFormatsUseFallbackBookMetadata() throws {
+        let book = createTestBook()
+        book.title = "\n  "
+        book.author = ""
+        let markdown = exportService.exportToMarkdown(book: book)
+        XCTAssertTrue(markdown.hasPrefix("# 未知书籍\n"))
+        XCTAssertTrue(markdown.contains("未知作者"))
+
+        let data = Data(exportService.exportToJSON(book: book).utf8)
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let books = try XCTUnwrap(json["books"] as? [[String: Any]])
+        XCTAssertEqual(books.first?["title"] as? String, "未知书籍")
+        XCTAssertEqual(books.first?["author"] as? String, "未知作者")
+    }
+
     func testMarkdownExportContainsChapterSections() {
         let book = createTestBook()
         let md = exportService.exportToMarkdown(book: book)

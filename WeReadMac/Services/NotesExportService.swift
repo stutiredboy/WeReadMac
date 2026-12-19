@@ -27,17 +27,12 @@ final class NotesExportService {
     private func markdownForBook(_ book: Book) -> String {
         var lines = [String]()
 
-        let title = book.title ?? "未知书籍"
-        let author = book.author ?? "未知作者"
+        let allHighlights = book.visibleHighlights
+        let allThoughts = book.visibleThoughts
 
-        let allHighlights = (book.highlights?.allObjects as? [Highlight])?.filter { !$0.serverDeleted }
-            .sorted { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) } ?? []
-        let allThoughts = (book.thoughts?.allObjects as? [Thought])?.filter { !$0.serverDeleted }
-            .sorted { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) } ?? []
-
-        lines.append("# \(title)")
+        lines.append("# \(book.displayTitle)")
         lines.append("")
-        lines.append("**作者**: \(author)  ")
+        lines.append("**作者**: \(book.displayAuthor)  ")
         lines.append("**导出时间**: \(dateFormatter.string(from: Date()))  ")
         lines.append("**划线数**: \(allHighlights.count) | **想法数**: \(allThoughts.count)")
 
@@ -102,19 +97,14 @@ final class NotesExportService {
     }
 
     private func jsonForBook(_ book: Book) -> [String: Any] {
-        let allHighlights = (book.highlights?.allObjects as? [Highlight])?.filter { !$0.serverDeleted }
-            .sorted { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) } ?? []
-        let allThoughts = (book.thoughts?.allObjects as? [Thought])?.filter { !$0.serverDeleted }
-            .sorted { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) } ?? []
-
         var dict: [String: Any] = [
             "bookId": book.bookId ?? "",
-            "title": book.title ?? "",
-            "author": book.author ?? ""
+            "title": book.displayTitle,
+            "author": book.displayAuthor
         ]
         if let coverURL = book.coverURL { dict["coverURL"] = coverURL }
 
-        dict["highlights"] = allHighlights.map { h -> [String: Any] in
+        dict["highlights"] = book.visibleHighlights.map { h -> [String: Any] in
             var item: [String: Any] = [
                 "highlightId": h.highlightId ?? "",
                 "text": h.text ?? "",
@@ -127,7 +117,7 @@ final class NotesExportService {
             return item
         }
 
-        dict["thoughts"] = allThoughts.map { t -> [String: Any] in
+        dict["thoughts"] = book.visibleThoughts.map { t -> [String: Any] in
             var item: [String: Any] = [
                 "thoughtId": t.thoughtId ?? "",
                 "thoughtText": t.thoughtText ?? "",

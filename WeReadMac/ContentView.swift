@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ContentView: View {
+    @Binding var browseRequest: BrowseNotesRequest?
     @StateObject private var readerState = ReaderState()
 
     var body: some View {
@@ -9,7 +10,7 @@ struct ContentView: View {
                 .frame(minWidth: 800, minHeight: 600)
 
             if readerState.isReaderView {
-                BrowseNotesFloatingButton()
+                BrowseNotesFloatingButton(readerState: readerState, browseRequest: $browseRequest)
                     .padding(16)
                     .transition(.opacity)
             }

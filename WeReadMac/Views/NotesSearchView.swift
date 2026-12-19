@@ -1,27 +1,22 @@
+import CoreData
 import SwiftUI
 
 struct NotesSearchView: View {
-    @State private var searchText = ""
-    @State private var results: [BookSearchResult] = []
-    private let searchService = NotesSearchService()
+    @StateObject private var model = NotesWindowModel()
 
     var body: some View {
         VStack(spacing: 0) {
             searchBar
             Divider()
-            if results.isEmpty {
+            if model.results.isEmpty {
                 emptyState
             } else {
                 resultsList
             }
         }
         .frame(minWidth: 500, minHeight: 400)
-        .onChange(of: searchText) { _ in
-            performSearch()
-        }
-        .onAppear {
-            performSearch()
-        }
+        .onAppear(perform: model.refresh)
+        .modifier(NoteDeletionAlerts(model: model))
     }
 
     private var searchBar: some View {
@@ -30,14 +25,14 @@ struct NotesSearchView: View {
                 .foregroundColor(.secondary)
             TextField(
                 "搜索笔记...",
-                text: $searchText
+                text: $model.searchText
             )
             .textFieldStyle(.plain)
             .accessibilityLabel("搜索笔记")
 
-            if !searchText.isEmpty {
+            if !model.searchText.isEmpty {
                 Button {
-                    searchText = ""
+                    model.searchText = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundColor(.secondary)
@@ -52,50 +47,86 @@ struct NotesSearchView: View {
     private var emptyState: some View {
         VStack(spacing: 8) {
             Spacer()
-            Image(systemName: searchText.isEmpty ? "note.text" : "magnifyingglass")
+            Image(systemName: model.searchText.isEmpty ? "note.text" : "magnifyingglass")
                 .font(.system(size: 40))
                 .foregroundColor(.secondary)
-            Text(searchText.isEmpty ? "暂无笔记" : "未找到结果")
+            Text(model.searchText.isEmpty ? "暂无笔记" : "未找到结果")
                 .foregroundColor(.secondary)
             Spacer()
         }
         .frame(maxWidth: .infinity)
-        .accessibilityLabel(searchText.isEmpty ? "暂无笔记" : "未找到结果")
+        .accessibilityLabel(model.searchText.isEmpty ? "暂无笔记" : "未找到结果")
     }
 
     private var resultsList: some View {
         List {
-            ForEach(results) { result in
+            ForEach(model.results) { result in
                 Section {
-                    ForEach(result.highlights, id: \.highlightId) { highlight in
-                        HighlightRow(highlight: highlight)
+                    ForEach(result.highlights) { highlight in
+                        HighlightRow(highlight: highlight) { model.pendingDeletion = highlight.id }
                     }
-                    ForEach(result.thoughts, id: \.thoughtId) { thought in
-                        ThoughtRow(thought: thought)
+                    ForEach(result.thoughts) { thought in
+                        ThoughtRow(thought: thought) { model.pendingDeletion = thought.id }
                     }
                 } header: {
                     HStack {
-                        Text(result.book.title ?? "未知书籍")
+                        Text(result.title)
                             .font(.headline)
                         Spacer()
                         Text("\(result.totalCount)")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                    .accessibilityLabel("\(result.book.title ?? ""), \(result.totalCount) notes")
+                    .accessibilityLabel("\(result.title)，\(result.totalCount) 条笔记")
                 }
             }
         }
+        // macOS List can reuse rows under the wrong section when a book moves to the top.
+        // Rebuild only if the section order changes, keeping the field and its focus intact.
+        .id(model.results.map(\.id))
     }
+}
 
-    private func performSearch() {
-        results = searchService.search(keyword: searchText)
+struct NoteDeletionAlerts: ViewModifier {
+    @ObservedObject var model: NotesWindowModel
+
+    func body(content: Content) -> some View {
+        let isHighlight = model.pendingDeletion?.entity == Highlight.entity()
+        let showingAlert = Binding(
+            get: { model.pendingDeletion != nil },
+            set: { if !$0 { model.pendingDeletion = nil } }
+        )
+        content
+            .alert(isHighlight ? "确定要删除这条划线吗？" : "确定要删除这条想法吗？",
+                   isPresented: showingAlert, presenting: model.pendingDeletion) { id in
+                Button("取消", role: .cancel) {}
+                Button("删除", role: .destructive) { model.delete(id) }
+            } message: { _ in
+                Text("删除后无法恢复")
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if let warning = model.deleteWarning {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(warning)
+                        Spacer()
+                        Button { model.deleteWarning = nil } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("关闭删除提示")
+                    }
+                    .padding(12)
+                    .background(.bar)
+                }
+            }
     }
 }
 
 struct HighlightRow: View {
-    let highlight: Highlight
-    var onDelete: (() -> Void)?
+    let highlight: BookNotes.HighlightItem
+    let onDelete: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -108,14 +139,7 @@ struct HighlightRow: View {
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                if let onDelete {
-                    Button(role: .destructive, action: onDelete) {
-                        Image(systemName: "trash")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("删除")
-                }
+                DeleteNoteButton(action: onDelete)
                 if let date = highlight.createdAt {
                     Text(date, style: .date)
                         .font(.caption)
@@ -124,14 +148,13 @@ struct HighlightRow: View {
             }
         }
         .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder
     private var highlightText: some View {
-        let raw = highlight.text ?? ""
-        let colorStyleValue = highlight.colorStyle?.int16Value
-        let color = HighlightColorPalette.color(forColorStyle: colorStyleValue)
+        let raw = highlight.text
+        let color = HighlightColorPalette.color(forColorStyle: highlight.colorStyle)
         let type = highlight.highlightType
         // marker → background; straight/wavy → foreground; nil color → default appearance.
         if type == "marker", let color {
@@ -173,8 +196,8 @@ struct HighlightRow: View {
 }
 
 struct ThoughtRow: View {
-    let thought: Thought
-    var onDelete: (() -> Void)?
+    let thought: BookNotes.ThoughtItem
+    let onDelete: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -185,7 +208,7 @@ struct ThoughtRow: View {
                     .lineLimit(2)
                     .textSelection(.enabled)
             }
-            Text(thought.thoughtText ?? "")
+            Text(thought.thoughtText)
                 .lineLimit(3)
                 .textSelection(.enabled)
             HStack {
@@ -201,14 +224,7 @@ struct ThoughtRow: View {
                         .foregroundColor(.secondary)
                 }
                 Spacer()
-                if let onDelete {
-                    Button(role: .destructive, action: onDelete) {
-                        Image(systemName: "trash")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("删除")
-                }
+                DeleteNoteButton(action: onDelete)
                 if let date = thought.createdAt {
                     Text(date, style: .date)
                         .font(.caption)
@@ -217,6 +233,22 @@ struct ThoughtRow: View {
             }
         }
         .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+private struct DeleteNoteButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(role: .destructive, action: action) {
+            Image(systemName: "trash")
+                .font(.caption)
+                .frame(width: 22, height: 18)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("删除")
+        .help("删除")
     }
 }
