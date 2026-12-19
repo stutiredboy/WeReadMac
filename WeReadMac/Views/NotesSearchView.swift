@@ -3,11 +3,13 @@ import SwiftUI
 
 struct NotesSearchView: View {
     @Binding var browseRequest: BrowseNotesRequest?
+    let focusTrigger: Int
     @StateObject private var model = NotesWindowModel()
 
     var body: some View {
         VStack(spacing: 0) {
-            NotesSearchField(prompt: "搜索笔记、章节或书名", text: $model.searchText)
+            NotesSearchField(prompt: "搜索笔记、章节或书名", text: $model.searchText,
+                             autoFocus: true, focusTrigger: focusTrigger, isFindTarget: true)
                 .padding(12)
             Divider()
             NotesSearchResults(model: model, browseRequest: $browseRequest)
@@ -71,6 +73,9 @@ private struct NotesSearchResults: View {
 struct NotesSearchField: View {
     let prompt: String
     @Binding var text: String
+    var autoFocus = false
+    var focusTrigger = 0
+    var isFindTarget = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
@@ -81,6 +86,15 @@ struct NotesSearchField: View {
             TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
                 .focused($isFocused)
+                .onAppear {
+                    guard autoFocus else { return }
+                    // Let the new window finish installing its initial first responder.
+                    DispatchQueue.main.async { isFocused = true }
+                }
+                .onChange(of: focusTrigger) { _ in isFocused = true }
+                .onExitCommand {
+                    if isFocused && !text.isEmpty { text = "" }
+                }
                 .accessibilityLabel(prompt)
             if !text.isEmpty {
                 Button {
@@ -96,6 +110,13 @@ struct NotesSearchField: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
+        .background {
+            if isFindTarget {
+                Button(prompt) { isFocused = true }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .hidden()
+            }
+        }
         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
         .overlay {
             RoundedRectangle(cornerRadius: 7)
