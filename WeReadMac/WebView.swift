@@ -1,6 +1,12 @@
 import SwiftUI
 import WebKit
 
+func shouldIgnoreNavigationError(_ error: NSError) -> Bool {
+    // Opening an external link cancels the frame load through WebKit's navigation policy.
+    (error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled)
+        || (error.domain == "WebKitErrorDomain" && error.code == 102)
+}
+
 @MainActor
 final class WebViewHolder {
     static let shared = WebViewHolder()
@@ -68,10 +74,16 @@ struct WebView: NSViewRepresentable {
             webView?.window?.setFrameAutosaveName("WeReadMainWindow")
         }
 
-        context.coordinator.urlObservation = webView.observe(\.url, options: [.initial]) { [readerState] wv, _ in
-            let current = wv.url
-            Task { @MainActor in
-                readerState.update(from: current)
+        context.coordinator.urlObservation = webView.observe(\.url, options: [.initial, .new]) { [readerState] _, change in
+            let current = change.newValue ?? nil
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    readerState.update(from: current)
+                }
+            } else {
+                Task { @MainActor in
+                    readerState.update(from: current)
+                }
             }
         }
 
@@ -100,6 +112,7 @@ struct WebView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         private let defaults: UserDefaults
+        private var pendingRetryURL: URL?
         weak var webView: WKWebView?
         var captureHandler: NotesCaptureHandler?
         var urlObservation: NSKeyValueObservation?
@@ -115,6 +128,7 @@ struct WebView: NSViewRepresentable {
 
         func attach(to webView: WKWebView) {
             self.webView = webView
+            pendingRetryURL = nil
             webView.navigationDelegate = self
             webView.uiDelegate = self
             webView.customUserAgent = customUserAgent
@@ -154,12 +168,16 @@ struct WebView: NSViewRepresentable {
             withError error: Error
         ) {
             let nsError = error as NSError
-            // Ignore cancelled navigations
-            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
-                return
-            }
+            guard !shouldIgnoreNavigationError(nsError) else { return }
 
+            pendingRetryURL = retryURL(for: nsError)
             webView.loadHTMLString(networkErrorHTML(for: nsError), baseURL: nil)
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            if isHTTPURL(webView.url) {
+                pendingRetryURL = nil
+            }
         }
 
         // MARK: - WKUIDelegate
@@ -248,7 +266,11 @@ struct WebView: NSViewRepresentable {
 
         @objc func reload() {
             guard let webView, webView.window?.isKeyWindow == true else { return }
-            webView.reload()
+            if let retryURL = pendingRetryURL, !isHTTPURL(webView.url) {
+                webView.load(URLRequest(url: retryURL))
+            } else {
+                webView.reload()
+            }
         }
 
         @objc func goBack() {

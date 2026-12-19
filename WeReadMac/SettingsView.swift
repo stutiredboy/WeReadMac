@@ -40,6 +40,7 @@ struct SettingsView: View {
                         Button("恢复默认") {
                             showingResetAlert = true
                         }
+                        .disabled(customUserAgent.isEmpty && trimmedUA.isEmpty)
                         .alert("确认恢复默认 User-Agent？", isPresented: $showingResetAlert) {
                             Button("取消", role: .cancel) {}
                             Button("恢复") {

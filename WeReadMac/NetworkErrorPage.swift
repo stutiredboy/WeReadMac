@@ -8,11 +8,15 @@ func escapeHTML(_ text: String) -> String {
         .replacingOccurrences(of: "'", with: "&#39;", options: .literal)
 }
 
-private func retryURL(for error: NSError) -> URL {
+func isHTTPURL(_ url: URL?) -> Bool {
+    guard let url, url.host?.isEmpty == false, let scheme = url.scheme?.lowercased() else { return false }
+    return scheme == "https" || scheme == "http"
+}
+
+func retryURL(for error: NSError) -> URL {
     // Hostless schemes (including about:blank) can navigate, but are not retry targets.
     guard let url = error.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
-          let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
-          url.host?.isEmpty == false, evaluateNavigationPolicy(for: url) == .allow else {
+          isHTTPURL(url), evaluateNavigationPolicy(for: url) == .allow else {
         return weReadHomeURL
     }
     return url

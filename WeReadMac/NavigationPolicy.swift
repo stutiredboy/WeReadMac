@@ -2,7 +2,7 @@ import Foundation
 
 let weReadHomeURL = URL(string: "https://weread.qq.com")!
 
-enum NavigationPolicy {
+enum NavigationPolicy: Equatable {
     case allow
     case external
 }

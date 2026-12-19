@@ -30,6 +30,7 @@ final class NotesCaptureHandler: NSObject, WKScriptMessageHandler {
             let firstBookmark = (payload["updated"] as? [[String: Any]])?.first
             if let id = captureService.extractBookId(from: payload)
                 ?? firstBookmark.flatMap(captureService.extractBookId) {
+                readerState.update(from: message.webView?.url)
                 readerState.recordBook(id, from: body["readerPath"] as? String)
             }
         }

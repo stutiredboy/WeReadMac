@@ -20,6 +20,85 @@ final class WebViewTests: XCTestCase {
     }
 
     @MainActor
+    func testCancelledAndPolicyInterruptedNavigationsLeaveThePageIntact() {
+        let coordinator = WebView.Coordinator()
+        let webView = RecordingWebView()
+        for error in [
+            NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled),
+            NSError(domain: "WebKitErrorDomain", code: 102)
+        ] {
+            coordinator.webView(webView, didFailProvisionalNavigation: nil, withError: error)
+            XCTAssertTrue(webView.commands.isEmpty, "\(error.domain) \(error.code)")
+        }
+    }
+
+    func testNavigationErrorCodesAreSpecificToTheirDomains() {
+        XCTAssertFalse(shouldIgnoreNavigationError(NSError(domain: NSURLErrorDomain, code: 102)))
+        XCTAssertFalse(shouldIgnoreNavigationError(NSError(domain: "WebKitErrorDomain", code: NSURLErrorCancelled)))
+    }
+
+    @MainActor
+    func testReloadRetriesFailedURLUntilAnHTTPPageCommits() throws {
+        let webView = RecordingWebView()
+        let window = TestWindow(webView)
+        window.key = true
+        let coordinator = WebView.Coordinator()
+        coordinator.attach(to: webView)
+        defer {
+            WebView.dismantleNSView(webView, coordinator: coordinator)
+            window.close()
+        }
+
+        let failedURL = try XCTUnwrap(URL(string: "https://weread.qq.com/web/reader/abc?a=1&b=2#chapter"))
+        let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet,
+                            userInfo: [NSURLErrorFailingURLErrorKey: failedURL])
+        coordinator.webView(webView, didFailProvisionalNavigation: nil, withError: error)
+        coordinator.webView(webView, didCommit: nil)
+        XCTAssertEqual(webView.url?.absoluteString, "about:blank")
+        NotificationCenter.default.post(name: .webViewReload, object: nil)
+        XCTAssertEqual(webView.commands, ["html", "load"])
+        XCTAssertEqual(webView.lastRequest?.url, failedURL)
+
+        webView.currentURL = nil
+        NotificationCenter.default.post(name: .webViewReload, object: nil)
+        XCTAssertEqual(webView.commands, ["html", "load", "load"])
+
+        webView.currentURL = weReadHomeURL
+        NotificationCenter.default.post(name: .webViewReload, object: nil)
+        coordinator.webView(webView, didCommit: nil)
+        webView.currentURL = nil
+        NotificationCenter.default.post(name: .webViewReload, object: nil)
+        XCTAssertEqual(webView.commands, ["html", "load", "load", "reload", "reload"])
+    }
+
+    @MainActor
+    func testReadingBookUsesMainFrameURLBeforeReaderObservationCatchesUp() async throws {
+        let reader = ReaderState()
+        let first = try XCTUnwrap(URL(string: "https://weread.qq.com/web/reader/first"))
+        reader.update(from: first)
+        reader.recordBook("a", from: first.path)
+        let webView = makeWebView()
+        let service = NotesCaptureService(store: NotesStore(inMemory: true))
+        let handler = NotesCaptureHandler(captureService: service, readerState: reader)
+        webView.configuration.userContentController.add(handler, name: "notesCapture")
+        let observer = LoadObserver()
+        webView.navigationDelegate = observer
+
+        // Leave ReaderState on the first page to simulate a delayed URL observation.
+        webView.loadHTMLString("""
+            <script>
+              history.pushState({}, "", "/web/reader/second");
+              const bridge = window.webkit.messageHandlers.notesCapture;
+              bridge.postMessage({type: "readingBook", body: {bookId: "b"}, readerPath: location.pathname});
+              bridge.postMessage({type: "readingBook", body: {bookId: "a"}, readerPath: "/web/reader/first"});
+            </script>
+            """, baseURL: first)
+        await fulfillment(of: [observer.finished], timeout: 5)
+        XCTAssertEqual(webView.url?.path, "/web/reader/second")
+        XCTAssertEqual(reader.currentBookId, "b")
+    }
+
+    @MainActor
     func testNetworkErrorShowsLiteralTextAndRetriesFailedReaderURL() async throws {
         let message = #"<script>alert("错误")</script> & '离线'"#
         let url = try XCTUnwrap(URL(string: "https://weread.qq.com/web/reader/abc?a=1&b=2#chapter"))
@@ -199,6 +278,21 @@ private final class TestWindow: NSWindow {
 
 private final class RecordingWebView: WKWebView {
     var commands: [String] = []
+    var currentURL: URL?
+    var lastRequest: URLRequest?
+    override var url: URL? { currentURL }
+
+    override func loadHTMLString(_ string: String, baseURL: URL?) -> WKNavigation? {
+        commands.append("html")
+        currentURL = URL(string: "about:blank")
+        return nil
+    }
+
+    override func load(_ request: URLRequest) -> WKNavigation? {
+        commands.append("load")
+        lastRequest = request
+        return nil
+    }
 
     override func reload() -> WKNavigation? {
         commands.append("reload")
