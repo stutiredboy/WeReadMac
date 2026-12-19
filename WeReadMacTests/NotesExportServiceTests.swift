@@ -202,8 +202,41 @@ final class NotesExportServiceTests: XCTestCase {
     func testMarkdownExportCounts() {
         let book = createTestBook()
         let md = exportService.exportToMarkdown(book: book)
-        XCTAssertTrue(md.contains("2")) // 2 highlights
-        XCTAssertTrue(md.contains("1")) // 1 non-deleted thought
+        XCTAssertTrue(md.contains("**划线数**: 2 | **想法数**: 1"))
+    }
+
+    func testMarkdownForVisibleChaptersUsesFilteredNotesAndCounts() throws {
+        let book = createTestBook()
+        let highlights = book.visibleHighlights
+        highlights[0].colorStyle = 1
+        highlights[1].colorStyle = 3
+        let thought = try XCTUnwrap(book.visibleThoughts.first)
+        thought.thoughtText = "第一行\r\n第二行"
+        let notes = BookNotes(try XCTUnwrap(NotesSearchService(store: store).allNotes().first))
+
+        let red = exportService.exportToMarkdown(book: notes, chapters: notes.chapters(colorStyle: 1))
+        XCTAssertTrue(red.contains("**划线数**: 1 | **想法数**: 0"))
+        XCTAssertTrue(red.contains("## Chapter One"))
+        XCTAssertTrue(red.contains("> Highlighted passage one"))
+        XCTAssertFalse(red.contains("Highlighted passage two"))
+        XCTAssertFalse(red.contains("## Chapter Two"))
+        XCTAssertFalse(red.contains("### 想法"))
+
+        let matches = notes.chapters(filter: .thoughts, keyword: "Related")
+        let thoughts = exportService.exportToMarkdown(book: notes, chapters: matches)
+        XCTAssertTrue(thoughts.contains("**划线数**: 0 | **想法数**: 1"))
+        XCTAssertTrue(thoughts.contains("## Chapter Two"))
+        XCTAssertTrue(thoughts.contains("> **原文**: Related passage\n>\n> **想法**: 第一行\n> 第二行"))
+        XCTAssertFalse(thoughts.contains("## Chapter One"))
+        XCTAssertFalse(thoughts.contains("### 划线"))
+
+        let empty = exportService.exportToMarkdown(book: notes, chapters: [])
+        XCTAssertTrue(empty.contains("**划线数**: 0 | **想法数**: 0"))
+        XCTAssertFalse(empty.contains("## "))
+        let full = exportService.exportToMarkdown(book: notes)
+        XCTAssertTrue(full.contains("**划线数**: 2 | **想法数**: 1"))
+        XCTAssertTrue(full.contains("Highlighted passage two"))
+        XCTAssertTrue(full.contains("第一行"))
     }
 
     // MARK: - JSON Export Tests

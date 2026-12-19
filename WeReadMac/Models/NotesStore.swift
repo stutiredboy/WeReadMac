@@ -2,17 +2,20 @@ import CoreData
 import os
 
 extension Book {
-    var displayTitle: String { Self.nonBlank(title) ?? "未知书籍" }
-    var displayAuthor: String { Self.nonBlank(author) ?? "未知作者" }
+    static let unknownTitle = "未知书籍"
+    static let unknownAuthor = "未知作者"
+    var displayTitle: String { Self.nonBlank(title) ?? Self.unknownTitle }
+    var displayAuthor: String { Self.nonBlank(author) ?? Self.unknownAuthor }
 
     private static func nonBlank(_ value: String?) -> String? {
         let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    func fillMissingMetadata(title: String?, author: String?) {
+    func fillMissingMetadata(title: String?, author: String?, coverURL: String? = nil) {
         if Self.nonBlank(self.title) == nil, let title = Self.nonBlank(title) { self.title = title }
         if Self.nonBlank(self.author) == nil, let author = Self.nonBlank(author) { self.author = author }
+        if Self.nonBlank(self.coverURL) == nil, let coverURL = Self.nonBlank(coverURL) { self.coverURL = coverURL }
     }
 
     // Browsing, blank searches and both export formats must agree on visible notes.
@@ -46,6 +49,9 @@ final class NotesStore {
     private let logger = Logger(subsystem: "com.wereadmac.app", category: "NotesStore")
 
     let container: NSPersistentContainer
+    // Serialize imports with reader captures. reviewId can identify a thought
+    // even when its unique Core Data key (thoughtId) is different.
+    let writeContext: NSManagedObjectContext
 
     var viewContext: NSManagedObjectContext {
         container.viewContext
@@ -69,12 +75,15 @@ final class NotesStore {
             }
         }
 
-        container.loadPersistentStores { _, error in
+        container.loadPersistentStores { [logger] _, error in
             if let error = error as NSError? {
-                self.logger.error("CoreData store failed to load: \(error.localizedDescription)")
+                logger.error("CoreData store failed to load: \(error.localizedDescription)")
             }
         }
 
+        writeContext = container.newBackgroundContext()
+        writeContext.automaticallyMergesChangesFromParent = true
+        writeContext.mergePolicy = NSMergeByPropertyObjectTrumpMergePolicy
         container.viewContext.automaticallyMergesChangesFromParent = true
         container.viewContext.mergePolicy = NSMergeByPropertyObjectTrumpMergePolicy
     }

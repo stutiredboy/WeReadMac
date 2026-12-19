@@ -53,11 +53,12 @@ final class NotesExportService {
     // MARK: - Markdown Export
 
     func exportToMarkdown(books: [Book]) -> String {
-        books.map { markdownForBook($0) }.joined(separator: "\n\n---\n\n")
+        books.map { exportToMarkdown(book: $0) }.joined(separator: "\n\n---\n\n")
     }
 
     func exportToMarkdown(book: Book) -> String {
-        markdownForBook(book)
+        let result = BookSearchResult(book: book, highlights: book.visibleHighlights, thoughts: book.visibleThoughts)
+        return exportToMarkdown(book: BookNotes(result))
     }
 
     private func markdownBlockquoteLines(prefix: String = "", text: String) -> [String] {
@@ -69,18 +70,19 @@ final class NotesExportService {
         }
     }
 
-    private func markdownForBook(_ book: Book) -> String {
+    func exportToMarkdown(book: BookNotes, chapters: [BookNotes.Chapter]? = nil) -> String {
+        let chapters = chapters ?? book.chapters()
+        let highlightCount = chapters.reduce(0) { $0 + $1.highlights.count }
+        let thoughtCount = chapters.reduce(0) { $0 + $1.thoughts.count }
         var lines = [String]()
 
-        let notes = BookNotes(BookSearchResult(book: book, highlights: book.visibleHighlights, thoughts: book.visibleThoughts))
-
-        lines.append("# \(notes.title)")
+        lines.append("# \(book.title)")
         lines.append("")
-        lines.append("**作者**: \(notes.author)  ")
+        lines.append("**作者**: \(book.author)  ")
         lines.append("**导出时间**: \(dateFormatter.string(from: Date()))  ")
-        lines.append("**划线数**: \(notes.highlights.count) | **想法数**: \(notes.thoughts.count)")
+        lines.append("**划线数**: \(highlightCount) | **想法数**: \(thoughtCount)")
 
-        for chapter in notes.chapters() {
+        for chapter in chapters {
             lines.append("")
             lines.append("---")
             lines.append("")
