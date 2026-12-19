@@ -6,8 +6,8 @@ struct WeReadMacApp: App {
     @State private var searchFocusTrigger = 0
 
     var body: some Scene {
-        WindowGroup {
-            ContentView(browseRequest: $browseRequest)
+        WindowGroup(id: "reader", for: URL.self) { $initialURL in
+            ContentView(browseRequest: $browseRequest, initialURL: initialURL ?? weReadHomeURL)
         }
         .defaultSize(width: 1200, height: 800)
         .commands {

@@ -2,11 +2,12 @@ import SwiftUI
 
 struct ContentView: View {
     @Binding var browseRequest: BrowseNotesRequest?
+    let initialURL: URL
     @StateObject private var readerState = ReaderState()
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            WebView(url: weReadHomeURL, readerState: readerState)
+            WebView(url: initialURL, readerState: readerState)
                 .frame(minWidth: 800, minHeight: 600)
 
             if readerState.isReaderView {
@@ -16,6 +17,7 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.15), value: readerState.isReaderView)
+        .navigationTitle(readerState.windowTitle)
         .focusedSceneObject(readerState)
     }
 }

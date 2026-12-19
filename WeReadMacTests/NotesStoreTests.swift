@@ -17,6 +17,50 @@ final class NotesStoreTests: XCTestCase {
 
     func testContainerLoads() {
         XCTAssertNotNil(store.container.persistentStoreCoordinator.persistentStores.first)
+        XCTAssertEqual(NotesStore.shared.container.persistentStoreCoordinator.persistentStores.first?.type, NSInMemoryStoreType)
+    }
+
+    func testMigratingPreviousSQLiteStorePreservesBookAndNotes() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("NotesModel.sqlite")
+
+        try autoreleasepool {
+            let bundle = try XCTUnwrap(Bundle.main.url(forResource: "NotesModel", withExtension: "momd"))
+            let oldModel = try XCTUnwrap(NSManagedObjectModel(contentsOf: bundle.appendingPathComponent("NotesModelV1.mom")))
+            XCTAssertNil(oldModel.entitiesByName["Book"]?.attributesByName["readerPath"])
+            let coordinator = NSPersistentStoreCoordinator(managedObjectModel: oldModel)
+            let oldStore = try coordinator.addPersistentStore(type: .sqlite, at: url)
+            let context = NSManagedObjectContext(concurrencyType: .mainQueueConcurrencyType)
+            context.persistentStoreCoordinator = coordinator
+            let book = NSEntityDescription.insertNewObject(forEntityName: "Book", into: context)
+            book.setValue("old", forKey: "bookId")
+            book.setValue("旧书", forKey: "title")
+            book.setValue(Date(), forKey: "createdAt")
+            book.setValue(Date(), forKey: "updatedAt")
+            let note = NSEntityDescription.insertNewObject(forEntityName: "Highlight", into: context)
+            note.setValue("h", forKey: "highlightId")
+            note.setValue("旧笔记", forKey: "text")
+            note.setValue(Date(), forKey: "createdAt")
+            note.setValue(Date(), forKey: "capturedAt")
+            note.setValue(book, forKey: "book")
+            try context.save()
+            try coordinator.remove(oldStore)
+        }
+
+        let migrated = NotesStore(storeURL: url)
+        let coordinator = migrated.container.persistentStoreCoordinator
+        let migratedStore = try XCTUnwrap(coordinator.persistentStore(for: url))
+        defer { try? coordinator.remove(migratedStore) }
+        let book = try XCTUnwrap(migrated.viewContext.fetch(Book.fetchRequest()).first)
+        XCTAssertEqual(book.title, "旧书")
+        XCTAssertEqual(book.visibleHighlights.first?.text, "旧笔记")
+        XCTAssertNil(book.readerPath)
+        book.readerPath = "/web/reader/abc123"
+        try migrated.viewContext.save()
+        migrated.viewContext.reset()
+        XCTAssertEqual(try migrated.viewContext.fetch(Book.fetchRequest()).first?.readerPath, "/web/reader/abc123")
     }
 
     func testStoresShareModelButKeepSeparatePersistentStores() {

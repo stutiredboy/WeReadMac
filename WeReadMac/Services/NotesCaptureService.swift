@@ -1,23 +1,43 @@
 import CoreData
 import os
 
+struct ReaderLocation {
+    let bookId: String
+    let path: String
+
+    init?(bookId: String, path: String?) {
+        guard !bookId.isEmpty, let path = normalizedReaderPath(path) else { return nil }
+        self.bookId = bookId
+        self.path = path
+    }
+}
+
 final class NotesCaptureService {
     // All reader windows write to the same store and must share its capture queue.
     static let shared = NotesCaptureService()
 
+    private let store: NotesStore
     private let writeContext: NSManagedObjectContext
     private let logger = Logger(subsystem: "com.wereadmac.app", category: "NotesCaptureService")
 
     init(store: NotesStore = .shared) {
+        self.store = store
         writeContext = store.newBackgroundContext()
     }
 
     // Queue the entire read-modify-save operation so dependent bridge messages see prior saves.
-    private func performWrite(_ changes: @escaping (NSManagedObjectContext) throws -> Void) {
+    private func performWrite(reader: ReaderLocation? = nil,
+                              _ changes: @escaping (NSManagedObjectContext) throws -> Void = { _ in }) {
         let context = writeContext
         context.perform {
             do {
                 try changes(context)
+                // Include a book inserted by this batch. A visit alone must neither create
+                // a book nor move it to the top of the notes list.
+                if let reader, let book = try self.fetchBook(id: reader.bookId, context: context),
+                   book.readerPath != reader.path {
+                    book.readerPath = reader.path
+                }
                 if context.hasChanges { try context.save() }
             } catch {
                 // A failed batch must not be committed by the next message.
@@ -31,10 +51,19 @@ final class NotesCaptureService {
         await writeContext.perform(schedule: .enqueued) {}
     }
 
+    func processReadingBook(_ reader: ReaderLocation) {
+        performWrite(reader: reader)
+    }
+
+    @MainActor
+    func bookTitle(for bookId: String) -> String? {
+        try? fetchBook(id: bookId, context: store.viewContext)?.title
+    }
+
     // MARK: - Highlight Capture
 
-    func processHighlight(payload: [String: Any], rawMessage: [String: Any]) {
-        performWrite { context in
+    func processHighlight(payload: [String: Any], rawMessage: [String: Any], reader: ReaderLocation? = nil) {
+        performWrite(reader: reader) { context in
             guard let markText = payload["markText"] as? String, !markText.isEmpty else {
                 self.logger.warning("Highlight payload missing markText")
                 return
@@ -86,8 +115,8 @@ final class NotesCaptureService {
 
     // MARK: - Thought Capture
 
-    func processThought(payload: [String: Any], rawMessage: [String: Any]) {
-        performWrite { context in
+    func processThought(payload: [String: Any], rawMessage: [String: Any], reader: ReaderLocation? = nil) {
+        performWrite(reader: reader) { context in
             guard let content = payload["content"] as? String, !content.isEmpty else {
                 self.logger.warning("Thought payload missing content")
                 return
@@ -187,14 +216,11 @@ final class NotesCaptureService {
 
     // MARK: - Book Info
 
-    func processBookInfo(payload: [String: Any]) {
-        performWrite { context in
+    func processBookInfo(payload: [String: Any], reader: ReaderLocation? = nil) {
+        performWrite(reader: reader) { context in
             guard let bookId = self.extractBookId(from: payload) else { return }
 
-            let request: NSFetchRequest<Book> = Book.fetchRequest()
-            request.predicate = NSPredicate(format: "bookId == %@", bookId)
-
-            guard let book = try context.fetch(request).first else {
+            guard let book = try self.fetchBook(id: bookId, context: context) else {
                 self.logger.info("Book not found for info update: \(bookId)")
                 return
             }
@@ -245,8 +271,8 @@ final class NotesCaptureService {
 
     // MARK: - Bookmark List Sync
 
-    func processBookmarkList(payload: [String: Any]) {
-        performWrite { context in
+    func processBookmarkList(payload: [String: Any], reader: ReaderLocation? = nil) {
+        performWrite(reader: reader) { context in
             let updated = (payload["updated"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
             let removed = payload["removed"] as? [Any] ?? []
             let removedIds = Set(removed.compactMap { item in
@@ -323,11 +349,15 @@ final class NotesCaptureService {
         return highlight
     }
 
-    private func fetchOrCreateBook(bookId: String, payload: [String: Any], context: NSManagedObjectContext) throws -> Book {
+    private func fetchBook(id: String, context: NSManagedObjectContext) throws -> Book? {
         let request: NSFetchRequest<Book> = Book.fetchRequest()
-        request.predicate = NSPredicate(format: "bookId == %@", bookId)
+        request.predicate = NSPredicate(format: "bookId == %@", id)
+        request.fetchLimit = 1
+        return try context.fetch(request).first
+    }
 
-        if let existing = try context.fetch(request).first {
+    private func fetchOrCreateBook(bookId: String, payload: [String: Any], context: NSManagedObjectContext) throws -> Book {
+        if let existing = try fetchBook(id: bookId, context: context) {
             // Enrich metadata if we now have better data
             existing.fillMissingMetadata(title: payload["bookTitle"] as? String, author: payload["bookAuthor"] as? String)
             return existing

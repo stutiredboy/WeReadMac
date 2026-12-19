@@ -35,6 +35,36 @@ final class NotesWindowModelTests: XCTestCase {
         return store
     }
 
+    func testBookNotesValidatesStoredPathAndSnapshotsReaderURL() throws {
+        let store = try makeSearchStore()
+        let result = try XCTUnwrap(NotesSearchService(store: store).allNotes().first)
+        XCTAssertNil(BookNotes(result).readerURL)
+        result.book.readerPath = "/web/reader/abc123"
+        let snapshot = BookNotes(result)
+        result.book.readerPath = "//evil.com/web/reader/x"
+        XCTAssertNil(BookNotes(result).readerURL)
+        let url = try XCTUnwrap(snapshot.readerURL)
+        XCTAssertEqual(url.absoluteString, "https://weread.qq.com/web/reader/abc123")
+        XCTAssertEqual(evaluateNavigationPolicy(for: url), .allow)
+    }
+
+    func testVisitEnablesReaderLinkInBothOpenNotesWindows() async throws {
+        let store = try makeSearchStore()
+        let browse = NotesWindowModel(store: store)
+        let search = NotesWindowModel(store: store, searchDebounce: .zero)
+        browse.open(bookId: "book")
+        search.searchText = "English"
+        XCTAssertNil(browse.selectedBook?.readerURL)
+        XCTAssertNil(search.results.first?.readerURL)
+
+        let capture = NotesCaptureService(store: store)
+        capture.processReadingBook(try XCTUnwrap(ReaderLocation(bookId: "book", path: "/web/reader/abcdef")))
+        let target = URL(string: "https://weread.qq.com/web/reader/abcdef")
+        try await expectUpdate { browse.selectedBook?.readerURL == target && search.results.first?.readerURL == target }
+        XCTAssertEqual(search.searchText, "English")
+        XCTAssertEqual(browse.selectedBookId, "book")
+    }
+
     func testDefaultDebouncePublishesOnlyLastSearchInBurst() async throws {
         let model = NotesWindowModel(store: try makeSearchStore())
         model.refresh()

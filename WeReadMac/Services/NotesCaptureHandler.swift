@@ -25,27 +25,19 @@ final class NotesCaptureHandler: NSObject, WKScriptMessageHandler {
 
         let payload = body["body"] as? [String: Any] ?? [:]
 
-        if message.frameInfo.isMainFrame, let readerState,
-           ["readingBook", "bookmarkList", "bookInfo", "highlight", "thought"].contains(type) {
-            let firstBookmark = (payload["updated"] as? [[String: Any]])?.first
-            if let id = captureService.extractBookId(from: payload)
-                ?? firstBookmark.flatMap(captureService.extractBookId) {
-                readerState.update(from: message.webView?.url)
-                readerState.recordBook(id, from: body["readerPath"] as? String)
-            }
-        }
+        let reader = readerLocation(for: message, type: type, payload: payload, path: body["readerPath"] as? String)
 
         switch type {
-        case "readingBook":
-            break
+        case "readingBook", "reviewList":
+            if let reader { captureService.processReadingBook(reader) }
         case "highlight":
-            captureService.processHighlight(payload: payload, rawMessage: body)
+            captureService.processHighlight(payload: payload, rawMessage: body, reader: reader)
         case "updateHighlight":
             captureService.processUpdateHighlight(payload: payload)
         case "deleteHighlight":
             captureService.processDeleteHighlight(payload: payload)
         case "thought":
-            captureService.processThought(payload: payload, rawMessage: body)
+            captureService.processThought(payload: payload, rawMessage: body, reader: reader)
         case "updateThought":
             captureService.processThoughtUpdate(payload: payload, rawMessage: body)
         case "deleteThought":
@@ -53,13 +45,48 @@ final class NotesCaptureHandler: NSObject, WKScriptMessageHandler {
         case "thoughtReviewId":
             captureService.processThoughtReviewId(payload: payload)
         case "bookInfo":
-            captureService.processBookInfo(payload: payload)
+            captureService.processBookInfo(payload: payload, reader: reader)
         case "chapterInfos":
             captureService.processChapterInfos(payload: payload)
         case "bookmarkList":
-            captureService.processBookmarkList(payload: payload)
+            captureService.processBookmarkList(payload: payload, reader: reader)
         default:
             logger.info("Unknown message type: \(type)")
         }
+    }
+
+    @MainActor
+    private func readerLocation(for message: WKScriptMessage, type: String,
+                                payload: [String: Any], path: String?) -> ReaderLocation? {
+        guard message.frameInfo.isMainFrame,
+              ["readingBook", "bookmarkList", "reviewList", "bookInfo", "highlight", "thought"].contains(type)
+        else { return nil }
+
+        // The URL observation can lag a history change. Check WebKit's current URL
+        // before associating the request's path with a book, even without a title view.
+        let url = message.webView?.url
+        readerState?.update(from: url)
+        guard let path, path == readerPath(for: url) else { return nil }
+
+        var bookId = captureService.extractBookId(from: payload)
+        var title = payload[type == "bookInfo" ? "title" : "bookTitle"] as? String
+        if type == "bookmarkList", let first = (payload["updated"] as? [Any])?.first as? [String: Any] {
+            let firstBookId = captureService.extractBookId(from: first)
+            bookId = bookId ?? firstBookId
+            if bookId == firstBookId { title = title ?? first["bookTitle"] as? String }
+        } else if type == "reviewList", let first = (payload["reviews"] as? [Any])?.first as? [String: Any] {
+            let review = first["review"] as? [String: Any]
+            bookId = bookId ?? review.flatMap(captureService.extractBookId) ?? captureService.extractBookId(from: first)
+        }
+        guard let id = bookId, let reader = ReaderLocation(bookId: id, path: path) else { return nil }
+
+        if let readerState {
+            if title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false,
+               readerState.currentBookId != id || readerState.currentBookTitle == nil {
+                title = captureService.bookTitle(for: id)
+            }
+            readerState.recordBook(id, from: path, title: title)
+        }
+        return reader
     }
 }

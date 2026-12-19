@@ -5,6 +5,7 @@
         <attribute name="title" attributeType="String" defaultValueString=""/>
         <attribute name="author" attributeType="String" defaultValueString=""/>
         <attribute name="coverURL" optional="YES" attributeType="String"/>
+        <attribute name="readerPath" optional="YES" attributeType="String"/>
         <attribute name="createdAt" attributeType="Date" usesScalarValueType="NO"/>
         <attribute name="updatedAt" attributeType="Date" usesScalarValueType="NO"/>
         <relationship name="highlights" optional="YES" toMany="YES" deletionRule="Cascade" destinationEntity="Highlight" inverseName="book" inverseEntity="Highlight"/>

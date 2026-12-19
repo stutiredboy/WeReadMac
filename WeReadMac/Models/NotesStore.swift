@@ -30,7 +30,9 @@ extension Book {
 }
 
 final class NotesStore {
-    static let shared = NotesStore()
+    // The hosted unit tests also launch the SwiftUI app. Never migrate the user's
+    // on-disk library just by running the test suite.
+    static let shared = NotesStore(inMemory: NSClassFromString("XCTestCase") != nil)
 
     // Core Data resolves +entity by subclass across all loaded models.
     private static let sharedModel: NSManagedObjectModel = {
@@ -49,7 +51,7 @@ final class NotesStore {
         container.viewContext
     }
 
-    init(inMemory: Bool = false) {
+    init(inMemory: Bool = false, storeURL: URL? = nil) {
         container = NSPersistentContainer(name: "NotesModel", managedObjectModel: Self.sharedModel)
 
         if inMemory {
@@ -58,6 +60,7 @@ final class NotesStore {
             container.persistentStoreDescriptions = [description]
         } else {
             if let description = container.persistentStoreDescriptions.first {
+                if let storeURL { description.url = storeURL }
                 // On macOS, data protection is provided by the app sandbox and
                 // optional FileVault. We store in Application Support within the
                 // sandboxed container, which is the standard secure location.

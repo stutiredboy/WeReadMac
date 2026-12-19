@@ -1,3 +1,4 @@
+import CoreData
 import WebKit
 import XCTest
 @testable import WeReadMac
@@ -72,13 +73,45 @@ final class WebViewTests: XCTestCase {
     }
 
     @MainActor
+    func testWindowTitleTracksBookAndClearsOnNavigation() throws {
+        let reader = ReaderState()
+        let first = try XCTUnwrap(URL(string: "https://weread.qq.com/web/reader/one"))
+        let second = try XCTUnwrap(URL(string: "https://weread.qq.com/web/reader/two"))
+        XCTAssertEqual(reader.windowTitle, "WeReadMac")
+        reader.update(from: first)
+        reader.recordBook("1", from: first.path, title: " \n")
+        XCTAssertEqual(reader.windowTitle, "WeReadMac")
+        reader.recordBook("1", from: first.path, title: " 第一本 \n")
+        reader.recordBook("1", from: first.path)
+        reader.update(from: URL(string: first.absoluteString + "?chapter=3#page"))
+        XCTAssertEqual(reader.windowTitle, "第一本")
+
+        reader.update(from: second)
+        XCTAssertEqual(reader.windowTitle, "WeReadMac")
+        reader.recordBook("2", from: second.path, title: "第二本")
+        reader.recordBook("1", from: first.path, title: "迟到的书名")
+        XCTAssertEqual(reader.windowTitle, "第二本")
+        reader.recordBook("3", from: second.path)
+        XCTAssertNil(reader.currentBookTitle)
+        reader.recordBook("3", from: second.path, title: "第三本")
+        reader.update(from: URL(string: "https://weread.qq.com/web/shelf"))
+        reader.recordBook("3", from: second.path, title: "第三本")
+        XCTAssertEqual(reader.windowTitle, "WeReadMac")
+        XCTAssertNil(reader.currentBookId)
+    }
+
+    @MainActor
     func testReadingBookUsesMainFrameURLBeforeReaderObservationCatchesUp() async throws {
         let reader = ReaderState()
         let first = try XCTUnwrap(URL(string: "https://weread.qq.com/web/reader/first"))
         reader.update(from: first)
         reader.recordBook("a", from: first.path)
         let webView = makeWebView()
-        let service = NotesCaptureService(store: NotesStore(inMemory: true))
+        let store = NotesStore(inMemory: true)
+        let service = NotesCaptureService(store: store)
+        service.processThought(payload: ["bookId": "b", "bookTitle": "旧书", "content": "旧笔记"], rawMessage: [:])
+        service.processThought(payload: ["bookId": "a", "content": "第一本的笔记"], rawMessage: [:])
+        await service.waitForPendingWrites()
         let handler = NotesCaptureHandler(captureService: service, readerState: reader)
         webView.configuration.userContentController.add(handler, name: "notesCapture")
         let observer = LoadObserver()
@@ -94,8 +127,86 @@ final class WebViewTests: XCTestCase {
             </script>
             """, baseURL: first)
         await fulfillment(of: [observer.finished], timeout: 5)
+        await service.waitForPendingWrites()
         XCTAssertEqual(webView.url?.path, "/web/reader/second")
         XCTAssertEqual(reader.currentBookId, "b")
+        XCTAssertEqual(reader.windowTitle, "旧书")
+        let books = try store.viewContext.fetch(Book.fetchRequest())
+        XCTAssertEqual(books.first { $0.bookId == "b" }?.readerPath, "/web/reader/second")
+        XCTAssertNil(books.first { $0.bookId == "a" }?.readerPath)
+
+        let reportedPath = try await webView.evaluateJavaScript("""
+            bridge.postMessage({type: "bookInfo", body: {bookId: "b", title: "新书名"}, readerPath: location.pathname});
+            location.pathname;
+            """)
+        XCTAssertEqual(reportedPath as? String, "/web/reader/second")
+        XCTAssertEqual(reader.windowTitle, "新书名")
+    }
+
+    @MainActor
+    func testReviewListResolvesLocalTitleAndBookInfoCanTitleABookWithoutNotes() async throws {
+        let store = NotesStore(inMemory: true)
+        let service = NotesCaptureService(store: store)
+        service.processThought(payload: ["bookId": "old", "bookTitle": "旧书", "content": "想法"], rawMessage: [:])
+        await service.waitForPendingWrites()
+        let reader = ReaderState()
+        let webView = makeWebView()
+        let handler = NotesCaptureHandler(captureService: service, readerState: reader)
+        webView.configuration.userContentController.add(handler, name: "notesCapture")
+        let observer = LoadObserver()
+        webView.navigationDelegate = observer
+        webView.loadHTMLString("""
+            <script>
+              const bridge = window.webkit.messageHandlers.notesCapture;
+              bridge.postMessage({type: "reviewList", readerPath: location.pathname,
+                body: {reviews: [{review: {bookId: "old"}}]}});
+            </script>
+            """, baseURL: URL(string: "https://weread.qq.com/web/reader/old"))
+        await fulfillment(of: [observer.finished], timeout: 5)
+        XCTAssertEqual(reader.windowTitle, "旧书")
+        let path = try await webView.evaluateJavaScript("""
+            history.pushState({}, "", "/web/reader/new");
+            bridge.postMessage({type: "bookInfo", readerPath: location.pathname,
+                body: {bookId: "new", title: "还没写笔记的书"}});
+            location.pathname;
+            """)
+        await service.waitForPendingWrites()
+        XCTAssertEqual(path as? String, "/web/reader/new")
+        XCTAssertEqual(reader.windowTitle, "还没写笔记的书")
+        let books = try store.viewContext.fetch(Book.fetchRequest())
+        XCTAssertEqual(books.count, 1)
+        XCTAssertEqual(books.first?.readerPath, "/web/reader/old")
+    }
+
+    @MainActor
+    func testBridgeRecordsMainFrameBookmarkPathWithoutReaderStateAndIgnoresIframe() async throws {
+        let store = NotesStore(inMemory: true)
+        let service = NotesCaptureService(store: store)
+        let webView = makeWebView()
+        let handler = NotesCaptureHandler(captureService: service)
+        webView.configuration.userContentController.add(handler, name: "notesCapture")
+        let observer = LoadObserver()
+        webView.navigationDelegate = observer
+        webView.loadHTMLString("""
+            <script>
+              window.webkit.messageHandlers.notesCapture.postMessage({
+                type: "bookmarkList", readerPath: location.pathname,
+                body: {updated: [{bookId: 123, bookmarkId: "h", markText: "Main frame"}]}
+              });
+            </script>
+            <iframe srcdoc="<script>
+              window.webkit.messageHandlers.notesCapture.postMessage({
+                type: 'thought', readerPath: '/web/reader/real',
+                body: {bookId: 'frame', content: 'Subframe'}
+              });
+            </script>"></iframe>
+            """, baseURL: URL(string: "https://weread.qq.com/web/reader/real"))
+        await fulfillment(of: [observer.finished], timeout: 5)
+        await service.waitForPendingWrites()
+        let books = try store.viewContext.fetch(Book.fetchRequest())
+        XCTAssertEqual(books.count, 2)
+        XCTAssertEqual(books.first { $0.bookId == "123" }?.readerPath, "/web/reader/real")
+        XCTAssertNil(books.first { $0.bookId == "frame" }?.readerPath)
     }
 
     @MainActor
@@ -155,6 +266,40 @@ final class WebViewTests: XCTestCase {
             NotificationCenter.default.post(name: .userAgentChanged, object: nil)
         }
         XCTAssertEqual(restored, initial)
+    }
+
+    @MainActor
+    func testOpenInReaderReusesKeyWindowWithoutReloadingTheSameURL() throws {
+        let holder = WebViewHolder()
+        let first = RecordingWebView(), second = RecordingWebView()
+        let a = TestWindow(first), b = TestWindow(second)
+        defer { a.close(); b.close() }
+        holder.register(first)
+        holder.register(second)
+        b.key = true
+        let target = try XCTUnwrap(URL(string: "https://weread.qq.com/web/reader/abc123"))
+        second.currentURL = weReadHomeURL
+        holder.openInReader(target) { _ in XCTFail("Should reuse the reader") }
+        XCTAssertEqual(second.lastRequest?.url, target)
+        second.currentURL = target
+        holder.openInReader(target) { _ in XCTFail("Should focus the existing reader") }
+        XCTAssertEqual(b.frontCount, 2)
+        XCTAssertEqual(second.commands, ["load"])
+        XCTAssertTrue(first.commands.isEmpty)
+        XCTAssertEqual(a.frontCount, 0)
+    }
+
+    @MainActor
+    func testOpenInReaderOpensNewWindowOnlyForValidReaderURL() throws {
+        let holder = WebViewHolder()
+        let target = try XCTUnwrap(URL(string: "https://weread.qq.com/web/reader/abc123"))
+        var requests: [URL] = []
+        for address in ["https://evil.com/web/reader/abc123", "https://weread.qq.com/web/shelf",
+                        "http://weread.qq.com/web/reader/abc123"] {
+            holder.openInReader(try XCTUnwrap(URL(string: address))) { requests.append($0) }
+        }
+        holder.openInReader(target) { requests.append($0) }
+        XCTAssertEqual(requests, [target])
     }
 
     @MainActor
@@ -266,7 +411,10 @@ private final class LoadObserver: NSObject, WKNavigationDelegate {
 // Exercise window routing without ordering windows on the user's desktop.
 private final class TestWindow: NSWindow {
     var key = false
+    var frontCount = 0
     override var isKeyWindow: Bool { key }
+    override var isVisible: Bool { key }
+    override func makeKeyAndOrderFront(_ sender: Any?) { frontCount += 1 }
 
     init(_ webView: WKWebView) {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
