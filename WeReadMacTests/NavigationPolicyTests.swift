@@ -48,14 +48,3 @@ final class NavigationPolicyTests: XCTestCase {
         XCTAssertEqual(evaluateNavigationPolicy(for: url), .allow)
     }
 }
-
-extension NavigationPolicy: @retroactive Equatable {
-    public static func == (lhs: NavigationPolicy, rhs: NavigationPolicy) -> Bool {
-        switch (lhs, rhs) {
-        case (.allow, .allow), (.external, .external):
-            return true
-        default:
-            return false
-        }
-    }
-}
