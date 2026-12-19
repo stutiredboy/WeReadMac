@@ -37,7 +37,7 @@ struct WeReadMacApp: App {
         }
 
         Window("搜索笔记", id: "notes-search") {
-            NotesSearchView()
+            NotesSearchView(browseRequest: $browseRequest)
         }
         .defaultSize(width: 600, height: 500)
 

@@ -3,6 +3,36 @@ import CoreData
 import SwiftUI
 @testable import WeReadMac
 
+final class NoteKeywordHighlightTests: XCTestCase {
+    private func marked(_ text: String, opacity: Double) -> AttributedString {
+        var result = AttributedString(text)
+        result.backgroundColor = Color.yellow.opacity(opacity)
+        return result
+    }
+
+    func testChineseMatchesAreNonOverlappingAndOnlyChangeBackground() {
+        let result = highlightedAttributedText("📖哈哈哈，哈哈！", keyword: " 哈哈\n", colorScheme: .light)
+        let match = marked("哈哈", opacity: 0.45)
+        XCTAssertEqual(result, AttributedString("📖") + match + AttributedString("哈，") + match + AttributedString("！"))
+    }
+
+    func testCaseAndDiacriticsAreIgnoredWithoutChangingOriginalText() {
+        let decomposed = "re\u{301}sume\u{301}"
+        let result = highlightedAttributedText("Résumé / \(decomposed) / RESUME", keyword: "resume", colorScheme: .dark)
+        let separator = AttributedString(" / ")
+        XCTAssertEqual(result, marked("Résumé", opacity: 0.32) + separator
+            + marked(decomposed, opacity: 0.32) + separator + marked("RESUME", opacity: 0.32))
+    }
+
+    func testEmptyBlankAndMissingKeywordsLeaveTextUnstyled() {
+        let text = "原文 *Swift*  \n"
+        for keyword in ["", "  \n", "　", "missing"] {
+            XCTAssertEqual(highlightedAttributedText(text, keyword: keyword, colorScheme: .light),
+                           AttributedString(text))
+        }
+    }
+}
+
 final class HighlightColorStyleTests: XCTestCase {
     var store: NotesStore!
     var service: NotesCaptureService!
