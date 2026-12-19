@@ -17,14 +17,11 @@ final class NotesCaptureService {
     static let shared = NotesCaptureService()
 
     private let store: NotesStore
-    private let writeContext: NSManagedObjectContext
+    private var writeContext: NSManagedObjectContext { store.writeContext }
     private let logger = Logger(subsystem: "com.wereadmac.app", category: "NotesCaptureService")
 
     init(store: NotesStore = .shared) {
         self.store = store
-        writeContext = store.newBackgroundContext()
-        // The capture queue outlives individual batches and must see saves from other contexts.
-        writeContext.automaticallyMergesChangesFromParent = true
     }
 
     // Queue the entire read-modify-save operation so dependent bridge messages see prior saves.
@@ -216,10 +213,8 @@ final class NotesCaptureService {
                 return
             }
 
-            book.fillMissingMetadata(title: payload["title"] as? String, author: payload["author"] as? String)
-            if let cover = payload["cover"] as? String, !cover.isEmpty, book.coverURL?.isEmpty != false {
-                book.coverURL = cover
-            }
+            book.fillMissingMetadata(title: payload["title"] as? String, author: payload["author"] as? String,
+                                     coverURL: payload["cover"] as? String)
 
             if book.hasChanges {
                 book.updatedAt = Date()

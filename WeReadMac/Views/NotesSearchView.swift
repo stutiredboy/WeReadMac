@@ -129,6 +129,7 @@ struct NotesSearchField: View {
 
 struct NotesEmptyState: View {
     var isSearching = false
+    var onImport: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 10) {
@@ -143,6 +144,11 @@ struct NotesEmptyState: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 440)
                 .fixedSize(horizontal: false, vertical: true)
+            if let onImport {
+                Button("导入 JSON 备份…", action: onImport)
+                    .buttonStyle(.borderedProminent)
+                    .padding(.top, 6)
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

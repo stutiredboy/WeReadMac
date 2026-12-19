@@ -1,13 +1,21 @@
 import CoreData
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct NotesListView: View {
+    private struct Status {
+        let id = UUID()
+        let message: String
+        var file: URL?
+    }
+
     @Binding var browseRequest: BrowseNotesRequest?
     @StateObject private var model = NotesWindowModel()
     @State private var bookFilterText = ""
     @State private var detailResetToken = UUID()
-    @State private var exportedURL: URL?
-    @State private var exportError: String?
+    @State private var status: Status?
+    @State private var failure: (title: String, message: String)?
+    @State private var isImporting = false
 
     private var filteredBooks: [BookNotes] {
         model.results.filter { $0.matchesBookQuery(bookFilterText) }
@@ -16,15 +24,19 @@ struct NotesListView: View {
     var body: some View {
         ZStack {
             if model.results.isEmpty {
-                NotesEmptyState()
+                NotesEmptyState(onImport: importBackup)
+                    .disabled(isImporting)
             } else {
                 NavigationSplitView {
                     bookSidebar
                         .navigationSplitViewColumnWidth(min: 190, ideal: 225, max: 280)
                 } detail: {
                     if let book = model.selectedBook {
-                        BookDetailView(book: book, resetToken: detailResetToken) { model.pendingDeletion = $0 }
-                            .id(book.id)
+                        BookDetailView(
+                            book: book, resetToken: detailResetToken,
+                            onCopy: copyMarkdown, onDelete: { model.pendingDeletion = $0 }
+                        )
+                        .id(book.id)
                     }
                 }
             }
@@ -43,6 +55,13 @@ struct NotesListView: View {
                     Label("刷新", systemImage: "arrow.clockwise")
                 }
                 .help("刷新笔记")
+            }
+            ToolbarItem {
+                Button(action: importBackup) {
+                    Label("导入 JSON 备份…", systemImage: "square.and.arrow.down")
+                }
+                .disabled(isImporting)
+                .help("导入 JSON 备份…")
             }
             ToolbarItem {
                 Menu {
@@ -66,33 +85,43 @@ struct NotesListView: View {
                 .help("导出笔记")
             }
         }
-        .alert("笔记导出失败", isPresented: Binding(
-            get: { exportError != nil },
-            set: { if !$0 { exportError = nil } }
-        ), presenting: exportError) { _ in
+        .alert(failure?.title ?? "", isPresented: Binding(
+            get: { failure != nil },
+            set: { if !$0 { failure = nil } }
+        ), presenting: failure) { _ in
             Button("好", role: .cancel) {}
-        } message: { message in
-            Text(message)
+        } message: { failure in
+            Text(failure.message)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let exportedURL {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text("已导出 \(exportedURL.lastPathComponent)")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+            if isImporting {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("正在导入 JSON 备份…")
                     Spacer()
-                    Button("在访达中显示") {
-                        NSWorkspace.shared.activateFileViewerSelecting([exportedURL])
-                    }
-                    .fixedSize()
                 }
                 .padding(12)
                 .background(.bar)
-                .task(id: exportedURL) {
+            } else if let status {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(status.message)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    if let file = status.file {
+                        Button("在访达中显示") {
+                            NSWorkspace.shared.activateFileViewerSelecting([file])
+                        }
+                        .fixedSize()
+                    }
+                }
+                .padding(12)
+                .background(.bar)
+                .task(id: status.id) {
                     try? await Task.sleep(for: .seconds(6))
-                    if !Task.isCancelled { self.exportedURL = nil }
+                    if !Task.isCancelled { self.status = nil }
                 }
             }
         }
@@ -171,8 +200,44 @@ struct NotesListView: View {
         }
     }
 
+    private func copyMarkdown(_ markdown: String, count: Int) {
+        guard count > 0 else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.setString(markdown, forType: .string) else {
+            failure = ("笔记复制失败", "无法写入剪贴板，请重试。")
+            return
+        }
+        status = Status(message: "已复制 \(count) 条笔记为 Markdown")
+    }
+
+    private func importBackup() {
+        let panel = NSOpenPanel()
+        panel.title = "导入 JSON 备份"
+        panel.prompt = "导入"
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        status = nil
+        isImporting = true
+        Task {
+            defer { isImporting = false }
+            do {
+                let summary = try await NotesImportService().importJSON(from: url)
+                status = Status(message:
+                    "导入完成：新增 \(summary.importedBooks) 本书、\(summary.importedHighlights) 条划线、"
+                    + "\(summary.importedThoughts) 条想法（跳过 \(summary.skippedDuplicates) 条重复）"
+                )
+            } catch {
+                failure = ("笔记导入失败", error.localizedDescription)
+            }
+        }
+    }
+
     private func exportNotes(_ format: NotesExportFormat, book: BookNotes? = nil) {
-        exportedURL = nil
+        status = nil
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.title = "导出笔记"
@@ -185,16 +250,16 @@ struct NotesListView: View {
         // Refetch after the modal run loop, in case a deletion merged while choosing the file.
         let books = model.booksForExport(bookId: book?.id)
         guard !books.isEmpty else {
-            exportError = "所选书籍已没有可导出的笔记。请刷新后重试。"
+            failure = ("笔记导出失败", "所选书籍已没有可导出的笔记。请刷新后重试。")
             return
         }
         let service = NotesExportService()
         let content = format == .markdown ? service.exportToMarkdown(books: books) : service.exportToJSON(books: books)
         do {
             try content.write(to: url, atomically: true, encoding: .utf8)
-            exportedURL = url
+            status = Status(message: "已导出 \(url.lastPathComponent)", file: url)
         } catch {
-            exportError = error.localizedDescription
+            failure = ("笔记导出失败", error.localizedDescription)
         }
     }
 }
@@ -202,6 +267,7 @@ struct NotesListView: View {
 private struct BookDetailView: View {
     let book: BookNotes
     let resetToken: UUID
+    let onCopy: (_ markdown: String, _ count: Int) -> Void
     let onDelete: (NSManagedObjectID) -> Void
     @State private var filter: BookNotes.Filter = .all
     @State private var selectedColorStyle: Int16?
@@ -211,6 +277,9 @@ private struct BookDetailView: View {
         let availableColorStyles = book.availableColorStyles
         let query = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         let chapters = book.chapters(filter: filter, colorStyle: selectedColorStyle, keyword: query)
+        let isFiltered = filter != .all || selectedColorStyle != nil || !query.isEmpty
+        let count = chapters.reduce(0) { $0 + $1.totalCount }
+        let copyLabel = isFiltered ? "复制筛选结果（\(count) 条）为 Markdown" : "复制本书 Markdown"
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 14) {
@@ -253,10 +322,27 @@ private struct BookDetailView: View {
                         NotesSearchField(prompt: "搜索本书笔记或章节", text: $keyword, isFindTarget: true)
                             .frame(minWidth: 220, maxWidth: .infinity)
                     }
-                    if !availableColorStyles.isEmpty {
-                        HighlightColorFilterBar(styles: availableColorStyles,
-                                                selectedColorStyle: $selectedColorStyle)
-                            .fixedSize()
+                    HStack {
+                        if !availableColorStyles.isEmpty {
+                            HighlightColorFilterBar(styles: availableColorStyles,
+                                                    selectedColorStyle: $selectedColorStyle)
+                                .fixedSize()
+                        }
+                        Spacer()
+                        Button {
+                            let markdown = NotesExportService().exportToMarkdown(book: book, chapters: chapters)
+                            onCopy(markdown, count)
+                        } label: {
+                            ViewThatFits(in: .horizontal) {
+                                Label(copyLabel, systemImage: "doc.on.doc").fixedSize()
+                                Text(isFiltered ? "复制 \(count) 条 Markdown" : copyLabel).fixedSize()
+                                Image(systemName: "doc.on.doc")
+                            }
+                        }
+                        .controlSize(.small)
+                        .accessibilityLabel(copyLabel)
+                        .help(copyLabel)
+                        .disabled(count == 0)
                     }
                 }
             }
