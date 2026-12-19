@@ -233,6 +233,123 @@ final class InterceptJSTests: XCTestCase {
     }
 
     @MainActor
+    func testPersonalReviewListsForwardPlaintextAndRemovalOnlyDeltas() async throws {
+        let result = try await runInterceptor("""
+            const url = '/web/review/list?bookId=b&mine=1&listType=11';
+            const xhr = new XMLHttpRequest();
+            xhr.open('GET', url);
+            xhr.send();
+            const before = messages.length;
+            window.location.pathname = '/web/reader/next';
+            xhr.finish(200, { reviews: [{ review: { bookId: 'b', content: 'YWJjZGVm' } }] }, true);
+            respond = async () => json({ reviews: [], removed: ['deleted'] });
+            const page = await (await window.fetch(url)).json();
+            await tick();
+            return [String(before), page.removed[0], ...messages.map(m => [
+                m.type, m.method, m.body.reviews?.[0]?.review.content || m.body.removed?.[0] || m.body.bookId,
+                m.readerPath
+            ].join(' '))];
+            """)
+        XCTAssertEqual(result, ["1", "deleted", "readingBook GET b /web/reader/test",
+                                "reviewList GET YWJjZGVm /web/reader/test", "readingBook GET b /web/reader/next",
+                                "reviewList GET deleted /web/reader/next"])
+    }
+
+    @MainActor
+    func testPublicAndConflictingReviewListsNeverCaptureOrFetchMetadata() async throws {
+        let result = try await runInterceptor("""
+            const data = { reviews: [{ reviewId: 'public', bookId: 'b', content: 'public' }], removed: ['mine'] };
+            const extra = [];
+            respond = async url => {
+                if (!url.includes('review/list')) extra.push(url);
+                return json(data);
+            };
+            const xhr = new XMLHttpRequest();
+            for (const params of ['', 'mine=0', 'listType=3', 'mine=0&listType=11', 'mine=1&mine=0',
+                                  'mine=1&listType=3', 'next=mine=1', 'mine=10']) {
+                const url = '/web/review/list?bookId=b&' + params;
+                await window.fetch(url);
+                xhr.start(url, { bookId: 'b', content: 'public' });
+                xhr.finish(200, data);
+            }
+            await window.fetch('/web/review/list?listType=11', post({ bookId: 'b', mine: 0 }));
+            await window.fetch('https://example.org/web/review/list?bookId=b&mine=1');
+            await tick();
+            return [...extra, ...messages.map(m => m.type)];
+            """)
+        XCTAssertEqual(result, [])
+    }
+
+    @MainActor
+    func testReviewListRequiresSuccessfulNonEmptyDelta() async throws {
+        let result = try await runInterceptor("""
+            const xhr = new XMLHttpRequest();
+            xhr.start('/web/review/list', { bookId: 123, mine: 1 });
+            xhr.finish(200, { reviews: [], removed: [] });
+            window.location.pathname = '/web/shelf';
+            const url = '/web/review/list?bookId=b&mine=1';
+            for (const reply of [json({ removed: ['id'] }, 403), json({ errcode: -1, removed: ['id'] }),
+                                 json({ reviews: {}, removed: 'id' }), new Response('<html>')]) {
+                respond = async () => reply;
+                await window.fetch(url);
+            }
+            xhr.start(url, null, 'GET');
+            xhr.finish(200, { errCode: '7', reviews: [{}] });
+            xhr.start('/web/review/list?listType=11', { bookId: 'b' });
+            xhr.finish(200, { removed: ['id'] });
+            await tick();
+            return messages.map(m => [m.type, m.body.bookId, m.readerPath].join(' '));
+            """)
+        XCTAssertEqual(result, ["readingBook 123 /web/reader/test", "reviewList b /web/shelf"])
+    }
+
+    @MainActor
+    func testReviewPagesRequestMetadataOnceAndReuseChapterTitles() async throws {
+        let result = try await runInterceptor("""
+            let books = 0, chapters = 0;
+            respond = async (url, init) => {
+                if (url === '/web/book/info?bookId=b') {
+                    books++;
+                    return json({ title: 'Title', author: 'Author', cover: 'Cover' });
+                }
+                if (url === '/web/book/chapterInfos' && JSON.parse(init.body).bookIds[0] === 'b') {
+                    chapters++;
+                    return json({ data: [{ updated: [{ chapterUid: 7, title: 'Chapter' }] }] });
+                }
+                return json({});
+            };
+            const xhr = new XMLHttpRequest();
+            for (const reviewId of ['one', 'two']) {
+                xhr.start('/web/review/list?mine=1', null, 'GET');
+                xhr.finish(200, { reviews: [{ reviewId, review: { bookId: 'b', chapterUid: 7, content: 'text' } }] });
+                await tick();
+            }
+            const info = messages.find(m => m.type === 'bookInfo')?.body;
+            return [String(books), String(chapters), messages[0]?.type,
+                [info?.title, info?.author, info?.cover].join('/'),
+                ...messages.filter(m => m.type === 'chapterInfos').map(m => m.body.chapters['7'])];
+            """)
+        XCTAssertEqual(result, ["1", "1", "reviewList", "Title/Author/Cover", "Chapter", "Chapter"])
+    }
+
+    @MainActor
+    func testPersonalReviewListDoesNotChangeAddUpdateOrDelete() async throws {
+        let result = try await runInterceptor("""
+            const xhr = new XMLHttpRequest();
+            xhr.start('/web/review/add', { bookId: 'b', content: '5L2g5aW9' });
+            xhr.finish(200, { review: { reviewId: 'id' } });
+            xhr.start('/web/review/list?mine=1', null, 'GET');
+            xhr.finish(200, { reviews: [{ reviewId: 'id', bookId: 'b', content: '5L2g5aW9' }] });
+            xhr.start('/web/review/update', { reviewId: 'id', content: 'edited' });
+            xhr.finish(200, {});
+            await window.fetch('/web/review/delete', post({ reviewId: 'id' }));
+            await tick();
+            return messages.map(m => [m.type, m.body.reviewId, m.body.content || m.body.reviews?.[0].content].join('/'));
+            """)
+        XCTAssertEqual(result, ["thought/id/你好", "reviewList//5L2g5aW9", "updateThought/id/edited", "deleteThought/id/"])
+    }
+
+    @MainActor
     func testConsecutiveBookmarkListsForwardRemovalOnlyDeltasAndPlaintext() async throws {
         let result = try await runInterceptor("""
             const url = '/web/book/bookmarklist?bookId=b';
@@ -315,6 +432,55 @@ final class InterceptJSTests: XCTestCase {
         XCTAssertEqual(result.prefix(5), ["3", "3", "highlight", "highlight", "highlight"])
         XCTAssertEqual(result.dropFirst(5).prefix(2).sorted(), ["bookInfo", "chapterInfos"])
         XCTAssertEqual(result.suffix(2), ["highlight", "Chapter"])
+    }
+
+    @MainActor
+    func testWebKitReviewListIdentifiesBookAndSuppliesServerDeleteId() async throws {
+        let store = NotesStore(inMemory: true)
+        let capture = NotesCaptureService(store: store)
+        let reader = ReaderState()
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let handler = NotesCaptureHandler(captureService: capture, readerState: reader)
+        configuration.userContentController.add(handler, name: "notesCapture")
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "intercept", withExtension: "js"))
+        let source = try String(contentsOf: url, encoding: .utf8)
+        let coordinator = store.container.persistentStoreCoordinator
+        let saved = expectation(forNotification: .NSManagedObjectContextDidSave, object: nil) { notification in
+            (notification.object as? NSManagedObjectContext)?.persistentStoreCoordinator === coordinator
+        }
+
+        // No bookId in the request or bookInfo. Only the nested review can identify this reader.
+        // Exercise the real delete script, with all network traffic blocked.
+        webView.loadHTMLString("""
+            <meta http-equiv="Content-Security-Policy" content="connect-src 'none'">
+            <script>
+            window.fetch = async (path, init) => {
+                if (path === '/web/review/list?mine=1') {
+                    return new Response(JSON.stringify({ reviews: [
+                        { reviewId: 'server_id', review: { bookId: 'book', content: 'YWJjZGVm', type: 1 } }
+                    ] }));
+                }
+                if (path === '/web/review/delete' && init.method === 'POST' && init.credentials === 'include'
+                    && JSON.parse(init.body).reviewId === 'server_id') return new Response('{"errcode":0}');
+                return new Response('{}', { status: 400 });
+            };
+            \(source)
+            window.fetch('/web/review/list?mine=1');
+            </script>
+            """, baseURL: URL(string: "https://weread.qq.com/web/reader/test"))
+        await fulfillment(of: [saved], timeout: 5)
+        XCTAssertEqual(reader.currentBookId, "book")
+        let thought = try XCTUnwrap(store.viewContext.fetch(Thought.fetchRequest()).first)
+        XCTAssertEqual(thought.thoughtText, "YWJjZGVm")
+        let deletion = NotesDeleteService(store: store) { webView }
+        let result = await withCheckedContinuation { continuation in
+            deletion.deleteThought(thought) { continuation.resume(returning: $0) }
+        }
+        XCTAssertEqual(result, .deletedBoth)
+        await capture.waitForPendingWrites()
+        XCTAssertEqual(try store.viewContext.count(for: Thought.fetchRequest()), 0)
     }
 
     @MainActor

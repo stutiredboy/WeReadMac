@@ -26,10 +26,12 @@ final class NotesCaptureHandler: NSObject, WKScriptMessageHandler {
         let payload = body["body"] as? [String: Any] ?? [:]
 
         if message.frameInfo.isMainFrame, let readerState,
-           ["readingBook", "bookmarkList", "bookInfo", "highlight", "thought"].contains(type) {
+           ["readingBook", "bookmarkList", "reviewList", "bookInfo", "highlight", "thought"].contains(type) {
             let firstBookmark = (payload["updated"] as? [[String: Any]])?.first
+            let firstReview = (payload["reviews"] as? [Any])?.first.flatMap(captureService.reviewFields)
             if let id = captureService.extractBookId(from: payload)
-                ?? firstBookmark.flatMap(captureService.extractBookId) {
+                ?? firstBookmark.flatMap(captureService.extractBookId)
+                ?? firstReview.flatMap(captureService.extractBookId) {
                 readerState.update(from: message.webView?.url)
                 readerState.recordBook(id, from: body["readerPath"] as? String)
             }
@@ -58,6 +60,8 @@ final class NotesCaptureHandler: NSObject, WKScriptMessageHandler {
             captureService.processChapterInfos(payload: payload)
         case "bookmarkList":
             captureService.processBookmarkList(payload: payload)
+        case "reviewList":
+            captureService.processReviewList(payload: payload)
         default:
             logger.info("Unknown message type: \(type)")
         }
