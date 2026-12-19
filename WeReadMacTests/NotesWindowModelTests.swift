@@ -137,6 +137,33 @@ final class NotesWindowModelTests: XCTestCase {
         XCTAssertEqual(search.searchText, "Chapter")
     }
 
+    func testOpenWindowsFollowReviewListInsertEditAndRemoval() async throws {
+        let store = NotesStore(inMemory: true)
+        let capture = NotesCaptureService(store: store)
+        let browse = NotesWindowModel(store: store)
+        let search = NotesWindowModel(store: store, searchDebounce: .zero)
+        browse.open(bookId: "b")
+        search.searchText = "原文"
+        capture.processReviewList(payload: ["reviews": [
+            ["bookId": "b", "reviewId": "r", "content": "想法", "abstract": "原文"]
+        ]])
+        try await expectUpdate {
+            browse.selectedBook?.thoughts.count == 1 && search.results.first?.thoughts.count == 1
+        }
+        let original = try XCTUnwrap(browse.selectedBook?.thoughts.first)
+        capture.processReviewList(payload: ["reviews": [
+            ["reviewId": "r", "content": "想法", "abstract": "新段落"]
+        ]])
+        try await expectUpdate {
+            browse.selectedBook?.thoughts.first?.passageText == "新段落" && search.results.isEmpty
+        }
+        search.searchText = "新段落"
+        XCTAssertEqual(search.results.first?.thoughts.first?.id, original.id)
+        capture.processReviewList(payload: ["removed": [["reviewId": "r"]]])
+        try await expectUpdate { browse.results.isEmpty && search.results.isEmpty }
+        XCTAssertTrue(browse.booksForExport(bookId: "b").isEmpty)
+    }
+
     func testOpenAndReopenPreferReaderOrLatestAndPreserveManualSelectionAcrossMerges() async throws {
         let store = NotesStore(inMemory: true)
         let capture = NotesCaptureService(store: store)

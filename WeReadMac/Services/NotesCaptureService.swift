@@ -10,6 +10,8 @@ final class NotesCaptureService {
 
     init(store: NotesStore = .shared) {
         writeContext = store.newBackgroundContext()
+        // The capture queue outlives individual batches and must see saves from other contexts.
+        writeContext.automaticallyMergesChangesFromParent = true
     }
 
     // Queue the entire read-modify-save operation so dependent bridge messages see prior saves.
@@ -98,26 +100,15 @@ final class NotesCaptureService {
                 return
             }
 
-            let book = try self.fetchOrCreateBook(bookId: bookId, payload: payload, context: context)
-            book.updatedAt = Date()
-
-            let thought = Thought(context: context)
-            if let reviewId = self.stringValue(payload["reviewId"]), !reviewId.isEmpty {
-                thought.reviewId = reviewId
-                thought.thoughtId = reviewId
-            } else {
-                thought.thoughtId = UUID().uuidString
+            let reviewId = self.identifier(payload["reviewId"])
+            // The list can arrive before the add response, including for a legacy local ID.
+            if let reviewId, let existing = try self.fetchThoughts(ids: [reviewId], context: context).first {
+                if (existing.reviewId ?? "").isEmpty { existing.reviewId = reviewId }
+                return
             }
-            thought.thoughtText = content
-            thought.passageText = payload["abstract"] as? String
-            thought.chapterUid = self.stringValue(payload["chapterUid"])
-            thought.chapterTitle = payload["chapterTitle"] as? String
-            thought.range = payload["range"] as? String
-            thought.createdAt = self.extractDate(from: rawMessage) ?? Date()
-            thought.capturedAt = Date()
-            thought.rawPayload = self.jsonString(from: payload)
-            thought.serverDeleted = false
-            thought.book = book
+            let book = try self.fetchOrCreateBook(bookId: bookId, payload: payload, context: context)
+            self.insertThought(id: reviewId, content: content, book: book, payload: payload,
+                               createdAt: self.extractDate(from: rawMessage), context: context)
         }
     }
 
@@ -293,7 +284,123 @@ final class NotesCaptureService {
         }
     }
 
+    // MARK: - Personal Review List Sync
+
+    // The list can wrap a review and leave its identifiers on the outer object.
+    func reviewFields(from item: Any) -> [String: Any]? {
+        guard let entry = item as? [String: Any] else { return nil }
+        guard let nested = entry["review"] else { return entry }
+        guard var review = nested as? [String: Any] else { return nil }
+        if identifier(review["reviewId"]) == nil { review["reviewId"] = entry["reviewId"] }
+        if extractBookId(from: review) == nil { review["bookId"] = entry["bookId"] }
+        return review
+    }
+
+    func processReviewList(payload: [String: Any]) {
+        performWrite { context in
+            let removed = payload["removed"] as? [Any] ?? []
+            var removedIds = Set(removed.compactMap { item in
+                self.identifier((item as? [String: Any])?["reviewId"] ?? (item as? String))
+            })
+            let reviews = (payload["reviews"] as? [Any] ?? []).compactMap(self.parseThought)
+            let ids = removedIds.union(reviews.map(\.id))
+            guard !ids.isEmpty else { return }
+
+            var byId = [String: Thought]()
+            for thought in try self.fetchThoughts(ids: Array(ids), context: context) {
+                let keys = [thought.reviewId, thought.thoughtId].compactMap { $0 }
+                if !removedIds.isDisjoint(with: keys) {
+                    // Older thoughts can have separate local and server IDs. Neither may be reinserted.
+                    removedIds.formUnion(keys)
+                    context.delete(thought)
+                } else {
+                    for key in keys { byId[key] = thought }
+                }
+            }
+
+            var books = [String: Book]()
+            for review in reviews where !removedIds.contains(review.id) {
+                let fields = review.fields
+                if let thought = byId[review.id] {
+                    if (thought.reviewId ?? "").isEmpty { thought.reviewId = review.id }
+                    if thought.thoughtText != review.content { thought.thoughtText = review.content }
+                    if let passage = fields["abstract"] as? String, passage != thought.passageText {
+                        thought.passageText = passage
+                    }
+                    if let title = self.chapterTitle(from: fields), title != thought.chapterTitle {
+                        thought.chapterTitle = title
+                    }
+                    if thought.hasChanges {
+                        if !thought.isInserted { thought.updatedAt = Date() }
+                        thought.rawPayload = self.jsonString(from: fields)
+                    }
+                    continue
+                }
+
+                guard let bookId = self.extractBookId(from: fields) ?? self.extractBookId(from: payload) else { continue }
+                let book = try books[bookId] ?? self.fetchOrCreateBook(bookId: bookId, payload: fields, context: context)
+                books[bookId] = book
+                let createdAt = (fields["createTime"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+                byId[review.id] = self.insertThought(id: review.id, content: review.content, book: book,
+                                                     payload: fields, createdAt: createdAt, context: context)
+            }
+        }
+    }
+
+    private func parseThought(_ item: Any) -> (id: String, content: String, fields: [String: Any])? {
+        // Type 1 is a passage thought. Older list entries may omit the type.
+        guard let fields = reviewFields(from: item),
+              fields["type"] == nil || stringValue(fields["type"]) == "1",
+              let id = identifier(fields["reviewId"]),
+              let content = fields["content"] as? String,
+              !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return (id, content, fields)
+    }
+
     // MARK: - Helpers
+
+    private func identifier(_ value: Any?) -> String? {
+        guard let id = stringValue(value),
+              !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return id
+    }
+
+    private func fetchThoughts(ids: [String], context: NSManagedObjectContext) throws -> [Thought] {
+        let request: NSFetchRequest<Thought> = Thought.fetchRequest()
+        request.predicate = NSPredicate(format: "reviewId IN %@ OR thoughtId IN %@", ids, ids)
+        return try context.fetch(request)
+    }
+
+    private func chapterTitle(from payload: [String: Any]) -> String? {
+        for key in ["chapterName", "chapterTitle"] {
+            if let title = payload[key] as? String, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return title
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    private func insertThought(
+        id: String?, content: String, book: Book, payload: [String: Any],
+        createdAt: Date?, context: NSManagedObjectContext
+    ) -> Thought {
+        book.updatedAt = Date()
+        let thought = Thought(context: context)
+        thought.reviewId = id
+        thought.thoughtId = id ?? UUID().uuidString
+        thought.thoughtText = content
+        thought.passageText = payload["abstract"] as? String
+        thought.chapterUid = stringValue(payload["chapterUid"])
+        thought.chapterTitle = chapterTitle(from: payload)
+        thought.range = payload["range"] as? String
+        thought.createdAt = createdAt ?? Date()
+        thought.capturedAt = Date()
+        thought.rawPayload = jsonString(from: payload)
+        thought.serverDeleted = false
+        thought.book = book
+        return thought
+    }
 
     private func fetchHighlight(id: String, context: NSManagedObjectContext) throws -> Highlight? {
         let request: NSFetchRequest<Highlight> = Highlight.fetchRequest()
@@ -344,8 +451,7 @@ final class NotesCaptureService {
     }
 
     func extractBookId(from payload: [String: Any]) -> String? {
-        guard let id = stringValue(payload["bookId"]), !id.isEmpty else { return nil }
-        return id
+        identifier(payload["bookId"])
     }
 
     private func extractHighlightId(from payload: [String: Any]) -> String {
@@ -386,8 +492,10 @@ final class NotesCaptureService {
 
     private func stringValue(_ value: Any?) -> String? {
         if let str = value as? String { return str }
-        if let num = value as? Int { return String(num) }
-        return nil
+        // JSON booleans also bridge to NSNumber and must never identify a record.
+        guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let integer = Int(exactly: number) else { return nil }
+        return String(integer)
     }
 
     private func extractDate(from message: [String: Any]) -> Date? {
