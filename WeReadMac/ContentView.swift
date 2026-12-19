@@ -16,5 +16,6 @@ struct ContentView: View {
             }
         }
         .animation(.easeInOut(duration: 0.15), value: readerState.isReaderView)
+        .focusedSceneObject(readerState)
     }
 }

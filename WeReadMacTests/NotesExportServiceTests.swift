@@ -1,5 +1,6 @@
 import XCTest
 import CoreData
+import UniformTypeIdentifiers
 @testable import WeReadMac
 
 final class NotesExportServiceTests: XCTestCase {
@@ -73,6 +74,53 @@ final class NotesExportServiceTests: XCTestCase {
 
         store.saveContext(context)
         return book
+    }
+
+    func testExportFilenamesReplaceUnsafeCharactersAndKeepExtensions() {
+        let title = "  上/下\\卷:一*二?三\"四<五>六|七  "
+        XCTAssertEqual(NotesExportFormat.markdown.filename(bookTitle: title), "上-下-卷-一-二-三-四-五-六-七 - 笔记.md")
+        XCTAssertEqual(NotesExportFormat.json.filename(bookTitle: title), "上-下-卷-一-二-三-四-五-六-七 - 笔记.json")
+        XCTAssertEqual(NotesExportFormat.sanitizedTitle(" ... "), "未知书籍")
+        let longTitle = String(repeating: "读书📖", count: 80)
+        let filename = NotesExportFormat.markdown.filename(bookTitle: longTitle)
+        XCTAssertLessThanOrEqual(filename.utf8.count, 255)
+        XCTAssertTrue(filename.hasSuffix(".md"))
+        XCTAssertEqual(NotesExportFormat.markdown.contentType.preferredFilenameExtension, "md")
+        XCTAssertEqual(NotesExportFormat.json.contentType, .json)
+    }
+
+    func testAllBooksFilenameUsesLocalCalendarDateWithoutTime() throws {
+        let date = try XCTUnwrap(Calendar(identifier: .gregorian).date(
+            from: DateComponents(year: 2026, month: 3, day: 5, hour: 14, minute: 21)
+        ))
+        XCTAssertEqual(NotesExportFormat.markdown.filename(bookTitle: nil, date: date), "WeRead Notes - 2026-03-05.md")
+        XCTAssertEqual(NotesExportFormat.json.filename(bookTitle: nil, date: date), "WeRead Notes - 2026-03-05.json")
+    }
+
+    func testMarkdownUsesBrowseOrderAndPutsUntitledNotesLast() throws {
+        let book = createTestBook()
+        let highlights = book.visibleHighlights
+        highlights[0].chapterUid = "10"
+        highlights[0].chapterTitle = "Chapter Ten"
+        highlights[1].chapterTitle = "  "
+        let notes = BookNotes(try XCTUnwrap(NotesSearchService(store: store).allNotes().first))
+        let titles = notes.chapters().map(\.title)
+        XCTAssertEqual(titles, ["Chapter Two", "Chapter Ten", "未知章节"])
+        let headings = exportService.exportToMarkdown(book: book).components(separatedBy: "\n")
+            .filter { $0.hasPrefix("## ") }
+        XCTAssertEqual(headings, titles.map { "## \($0)" })
+    }
+
+    func testTitleOnlyNotesJoinOnlyUnambiguousChapters() throws {
+        let book = createTestBook()
+        let result = try XCTUnwrap(NotesSearchService(store: store).allNotes().first)
+        let thought = try XCTUnwrap(result.thoughts.first)
+        thought.chapterUid = nil
+        thought.chapterTitle = "Chapter One"
+        XCTAssertEqual(BookNotes(result).chapters().map(\.totalCount), [3])
+        result.highlights[1].chapterUid = "2"
+        XCTAssertEqual(BookNotes(result).chapters().map(\.totalCount), [1, 1, 1])
+        XCTAssertEqual(book.visibleThoughts.count, 1)
     }
 
     // MARK: - Markdown Export Tests

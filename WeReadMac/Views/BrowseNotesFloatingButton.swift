@@ -2,11 +2,10 @@ import SwiftUI
 
 struct BrowseNotesFloatingButton: View {
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
     let readerState: ReaderState
     @Binding var browseRequest: BrowseNotesRequest?
-
-    // WeRead brand blue, slightly muted to feel calmer against book content
-    private static let weReadBlue = Color(red: 30/255, green: 95/255, blue: 190/255)
 
     var body: some View {
         Button {
@@ -14,13 +13,20 @@ struct BrowseNotesFloatingButton: View {
             openWindow(id: "notes-list")
         } label: {
             Label("浏览笔记", systemImage: "note.text")
-                .foregroundStyle(Color.white.opacity(0.92))
+                .font(.body.weight(.medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 9)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
+                .contentShape(Capsule())
         }
-        .buttonStyle(.borderedProminent)
-        .keyboardShortcut("b", modifiers: [.command, .shift])
-        .tint(Self.weReadBlue.opacity(0.78))
-        .controlSize(.large)
-        .shadow(color: Self.weReadBlue.opacity(0.22), radius: 5, x: 0, y: 2)
-        .help("浏览笔记")
+        .buttonStyle(.plain)
+        .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+        .opacity(isHovered ? 1 : 0.78)
+        .scaleEffect(isHovered && !reduceMotion ? 1.03 : 1)
+        .animation(.easeInOut(duration: 0.16), value: isHovered)
+        .onHover { isHovered = $0 }
+        .help("浏览笔记 (⇧⌘B)")
     }
 }

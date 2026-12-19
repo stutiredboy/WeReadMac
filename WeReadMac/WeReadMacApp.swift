@@ -57,6 +57,7 @@ struct BrowseNotesRequest: Equatable {
 /// Extracted into a View so we can use @Environment(\.openWindow)
 struct NotesMenuButtons: View {
     @Environment(\.openWindow) private var openWindow
+    @FocusedObject private var readerState: ReaderState?
     @Binding var browseRequest: BrowseNotesRequest?
 
     var body: some View {
@@ -66,9 +67,10 @@ struct NotesMenuButtons: View {
         .keyboardShortcut("n", modifiers: [.command, .shift])
 
         Button("浏览笔记") {
-            browseRequest = BrowseNotesRequest(bookId: nil)
+            browseRequest = BrowseNotesRequest(bookId: readerState?.currentBookId)
             openWindow(id: "notes-list")
         }
+        .keyboardShortcut("b", modifiers: [.command, .shift])
     }
 }
 
