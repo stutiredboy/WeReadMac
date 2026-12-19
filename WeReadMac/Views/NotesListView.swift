@@ -216,11 +216,18 @@ private struct BookDetailView: View {
                 HStack(alignment: .center, spacing: 14) {
                     BookCoverThumbnail(url: book.coverURL, width: 44, height: 60, cornerRadius: 6)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(book.title)
-                            .font(.title2.weight(.semibold))
-                            .lineLimit(2)
-                            .help(book.title)
-                            .textSelection(.enabled)
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(book.title)
+                                .font(.title2.weight(.semibold))
+                                .lineLimit(2)
+                                .help(book.title)
+                                .textSelection(.enabled)
+                            Spacer(minLength: 8)
+                            if let url = book.readerURL {
+                                OpenInReaderButton(url: url)
+                                    .labelStyle(.titleAndIcon)
+                            }
+                        }
                         HStack {
                             Text(book.author)
                                 .lineLimit(1)

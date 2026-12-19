@@ -3,6 +3,18 @@ import XCTest
 
 final class NavigationPolicyTests: XCTestCase {
 
+    func testReaderPathAcceptsOnlyABookHash() {
+        for path in ["/web/reader/abc123", "/web/reader/CB_book-123"] {
+            XCTAssertEqual(normalizedReaderPath(path), path)
+        }
+        for path in [nil, "", "/web/shelf", "/web/reader/", "/web/reader/ ",
+                     "https://evil.com/web/reader/x", "//evil.com/web/reader/x",
+                     "/web/reader/../shelf", "/web/reader/a..b", "/web/reader/%2E%2E",
+                     "/web/reader/a%2fb", "/web/reader/x/other", "/web/reader/x?y", "/web/reader/x#z"] {
+            XCTAssertNil(normalizedReaderPath(path), "\(path ?? "nil")")
+        }
+    }
+
     func testWeReadMainDomain() {
         let url = URL(string: "https://weread.qq.com")!
         XCTAssertEqual(evaluateNavigationPolicy(for: url), .allow)

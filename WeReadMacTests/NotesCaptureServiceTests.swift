@@ -18,6 +18,60 @@ final class NotesCaptureServiceTests: XCTestCase {
         super.tearDown()
     }
 
+    @MainActor
+    func testReadingBookOnlyBackfillsAnExistingBookWithoutReorderingNotes() async throws {
+        let visit = try XCTUnwrap(ReaderLocation(bookId: "book", path: "/web/reader/abc123"))
+        service.processReadingBook(visit)
+        service.processBookInfo(payload: ["bookId": "book", "title": "Title"], reader: visit)
+        await service.waitForPendingWrites()
+        XCTAssertTrue(try store.viewContext.fetch(Book.fetchRequest()).isEmpty)
+
+        service.processHighlight(payload: ["bookId": "book", "markText": "Saved note"], rawMessage: [:])
+        await service.waitForPendingWrites()
+        let book = try XCTUnwrap(store.viewContext.fetch(Book.fetchRequest()).first)
+        XCTAssertNil(book.readerPath)
+        let updatedAt = book.updatedAt
+
+        service.processReadingBook(visit)
+        service.processBookInfo(payload: ["bookId": "book"],
+                                reader: ReaderLocation(bookId: "book", path: "/web/shelf"))
+        await service.waitForPendingWrites()
+        store.viewContext.refresh(book, mergeChanges: false)
+        XCTAssertEqual(book.readerPath, visit.path)
+        XCTAssertEqual(book.updatedAt, updatedAt)
+        XCTAssertEqual(book.highlights?.count, 1)
+    }
+
+    @MainActor
+    func testCapturesSaveReaderPathWithNewNotesAndUpdateExistingBooks() async throws {
+        service.processHighlight(payload: ["bookId": "a", "markText": "First"], rawMessage: [:],
+                                 reader: ReaderLocation(bookId: "a", path: "/web/reader/one"))
+        service.processThought(payload: ["bookId": "b", "content": "Second"], rawMessage: [:],
+                               reader: ReaderLocation(bookId: "b", path: "/web/reader/two"))
+        service.processBookmarkList(payload: ["updated": [
+            ["bookId": "c", "bookmarkId": "hc", "markText": "Third"],
+            ["bookId": "d", "bookmarkId": "hd", "markText": "Unrelated"]
+        ]], reader: ReaderLocation(bookId: "c", path: "/web/reader/three"))
+        await service.waitForPendingWrites()
+
+        let books = try store.viewContext.fetch(Book.fetchRequest())
+        XCTAssertEqual(books.count, 4)
+        let byId = Dictionary(uniqueKeysWithValues: books.map { ($0.bookId, $0) })
+        XCTAssertEqual(byId["a"]?.readerPath, "/web/reader/one")
+        XCTAssertEqual(byId["b"]?.readerPath, "/web/reader/two")
+        XCTAssertEqual(byId["c"]?.readerPath, "/web/reader/three")
+        XCTAssertNil(byId["d"]?.readerPath)
+
+        service.processBookInfo(payload: ["bookId": "a", "title": "Title"],
+                                reader: ReaderLocation(bookId: "a", path: "/web/reader/new"))
+        service.processBookmarkList(payload: ["bookId": "b", "updated": []],
+                                    reader: ReaderLocation(bookId: "b", path: "/web/reader/empty"))
+        await service.waitForPendingWrites()
+        store.viewContext.refreshAllObjects()
+        XCTAssertEqual(byId["a"]?.readerPath, "/web/reader/new")
+        XCTAssertEqual(byId["b"]?.readerPath, "/web/reader/empty")
+    }
+
     // MARK: - Highlight Tests (US1)
 
     func testProcessHighlightCreatesHighlightAndBook() {

@@ -56,6 +56,7 @@ struct BookNotes: Identifiable {
     let title: String
     let author: String
     let coverURL: URL?
+    let readerURL: URL?
     let highlights: [HighlightItem]
     let thoughts: [ThoughtItem]
     var totalCount: Int { highlights.count + thoughts.count }
@@ -90,6 +91,7 @@ struct BookNotes: Identifiable {
         title = result.book.displayTitle
         author = result.book.displayAuthor
         coverURL = remoteURL(result.book.coverURL)
+        readerURL = weReadReaderURL(for: result.book.readerPath)
         highlights = result.highlights.map {
             HighlightItem(id: $0.objectID, text: $0.text ?? "", highlightType: $0.highlightType,
                           colorStyle: $0.colorStyle?.int16Value, chapterUid: nonBlank($0.chapterUid),

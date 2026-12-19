@@ -33,6 +33,20 @@ final class WebViewHolder {
     func unregister(_ webView: WKWebView) {
         webViews.remove(webView)
     }
+
+    func openInReader(_ url: URL, openWindow: (URL) -> Void) {
+        guard weReadReaderURL(for: url.path(percentEncoded: true)) == url else { return }
+        guard let webView, let window = webView.window, window.isVisible || window.isMiniaturized else {
+            openWindow(url)
+            return
+        }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if webView.url != url {
+            webView.load(URLRequest(url: url))
+        }
+    }
 }
 
 struct WebView: NSViewRepresentable {
@@ -74,16 +88,12 @@ struct WebView: NSViewRepresentable {
             webView?.window?.setFrameAutosaveName("WeReadMainWindow")
         }
 
-        context.coordinator.urlObservation = webView.observe(\.url, options: [.initial, .new]) { [readerState] _, change in
-            let current = change.newValue ?? nil
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    readerState.update(from: current)
-                }
-            } else {
-                Task { @MainActor in
-                    readerState.update(from: current)
-                }
+        // A newly opened reader can already have a URL during makeNSView. Publish
+        // after SwiftUI's update and read the latest URL in case a message arrived first.
+        context.coordinator.urlObservation = webView.observe(\.url, options: [.initial]) { [weak readerState] view, _ in
+            DispatchQueue.main.async { [weak view] in
+                guard let view else { return }
+                readerState?.update(from: view.url)
             }
         }
 

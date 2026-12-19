@@ -4,25 +4,33 @@ import Foundation
 final class ReaderState: ObservableObject {
     @Published private(set) var isReaderView: Bool = false
     @Published private(set) var currentBookId: String?
-    private var readerPath: String?
+    @Published private(set) var currentBookTitle: String?
+    private var currentPath: String?
 
-    func update(from url: URL?) {
-        let host = url?.host?.lowercased() ?? ""
-        let next = (host == "weread.qq.com" || host.hasSuffix(".weread.qq.com"))
-            && (url?.path.hasPrefix("/web/reader/") ?? false)
-        let path = next ? url?.path(percentEncoded: true) : nil
-        if path != readerPath {
-            readerPath = path
-            currentBookId = nil
-        }
-        if next != isReaderView {
-            isReaderView = next
-        }
+    var windowTitle: String {
+        guard isReaderView, let currentBookTitle else { return "WeReadMac" }
+        return currentBookTitle
     }
 
-    func recordBook(_ bookId: String, from path: String?) {
+    func update(from url: URL?) {
+        let path = readerPath(for: url)
+        guard path != currentPath else { return }
+        currentPath = path
+        currentBookId = nil
+        currentBookTitle = nil
+        isReaderView = path != nil
+    }
+
+    func recordBook(_ bookId: String, from path: String?, title: String? = nil) {
         // An earlier page's delayed response can still be saved, but must not redirect this reader.
-        guard let readerPath, path == readerPath, !bookId.isEmpty, currentBookId != bookId else { return }
-        currentBookId = bookId
+        guard let currentPath, path == currentPath, !bookId.isEmpty else { return }
+        if currentBookId != bookId {
+            currentBookId = bookId
+            currentBookTitle = nil
+        }
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty, title != currentBookTitle {
+            currentBookTitle = title
+        }
     }
 }

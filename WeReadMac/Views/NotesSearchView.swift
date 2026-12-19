@@ -39,6 +39,7 @@ private struct NotesSearchResults: View {
                         NoteSection(title: result.title, highlights: result.highlights,
                                     thoughts: result.thoughts, presentation: .search,
                                     highlightKeyword: displayed.keyword,
+                                    readerURL: result.readerURL,
                                     onOpenBook: {
                                         browseRequest = BrowseNotesRequest(bookId: result.id)
                                         openWindow(id: "notes-list")
@@ -148,6 +149,27 @@ struct NotesEmptyState: View {
     }
 }
 
+struct OpenInReaderButton: View {
+    @Environment(\.openWindow) private var openWindow
+    let url: URL
+
+    var body: some View {
+        Button {
+            WebViewHolder.shared.openInReader(url) { target in
+                openWindow(id: "reader", value: target)
+            }
+        } label: {
+            Label("去阅读", systemImage: "book")
+                .frame(minWidth: 22, minHeight: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .fixedSize()
+        .help("在微信读书主窗口打开此书")
+    }
+}
+
 struct NoteSection: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -156,6 +178,7 @@ struct NoteSection: View {
     let thoughts: [BookNotes.ThoughtItem]
     let presentation: NotePresentation
     var highlightKeyword = ""
+    var readerURL: URL?
     var onOpenBook: (() -> Void)? = nil
     let onDelete: (NSManagedObjectID) -> Void
 
@@ -192,6 +215,12 @@ struct NoteSection: View {
                         .controlSize(.small)
                         .fixedSize()
                         .help("在浏览笔记中查看此书")
+                }
+                if let readerURL {
+                    OpenInReaderButton(url: readerURL)
+                        .labelStyle(.iconOnly)
+                        .imageScale(.large)
+                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 20)
