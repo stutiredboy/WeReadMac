@@ -43,6 +43,8 @@
 		AA02B200000000000000B200 /* BrowseNotesFloatingButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA02A200000000000000A200; };
 		AA03B300000000000000B300 /* HighlightColorPalette.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA03A300000000000000A300; };
 		AA04B400000000000000B400 /* HighlightColorStyleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA04A400000000000000A400; };
+		AA05B500000000000000B500 /* BookCoverImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA05A500000000000000A500; };
+		AA06B600000000000000B600 /* BookCoverImageCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA06A600000000000000A600; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -103,6 +105,8 @@
 		E006A1B2C3D4E5F6A7B8C9D0 /* NotesDeleteService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesDeleteService.swift; sourceTree = "<group>"; };
 		E106A1B2C3D4E5F6A7B8C9D0 /* NotesDeleteServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotesDeleteServiceTests.swift; sourceTree = "<group>"; };
 		AA04A400000000000000A400 /* HighlightColorStyleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighlightColorStyleTests.swift; sourceTree = "<group>"; };
+		AA05A500000000000000A500 /* BookCoverImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookCoverImageCache.swift; sourceTree = "<group>"; };
+		AA06A600000000000000A600 /* BookCoverImageCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookCoverImageCacheTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -174,6 +178,7 @@
 				A2B3C4D5E6F74A89B0C1D2E3,
 				E106A1B2C3D4E5F6A7B8C9D0,
 				AA04A400000000000000A400,
+				AA06A600000000000000A600,
 			);
 			path = WeReadMacTests;
 			sourceTree = "<group>";
@@ -209,6 +214,7 @@
 		7A2A5AC61ACE49789290809A /* Services */ = {
 			isa = PBXGroup;
 			children = (
+				AA05A500000000000000A500,
 				348B34FE45094C09A9FFD1B6, 1B486C4207474E5795D2AF50, 84876DB752234ED6821E1FDA, 59FC30C438E549ED90D8DBBC, E006A1B2C3D4E5F6A7B8C9D0,
 			);
 			path = Services;
@@ -356,6 +362,7 @@
 				AA01B100000000000000B100,
 				AA02B200000000000000B200,
 				AA03B300000000000000B300,
+				AA05B500000000000000B500,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -374,6 +381,7 @@
 				B1C2D3E4F5A64B78C9D0E1F2,
 				D106A1B2C3D4E5F6A7B8C9D0,
 				AA04B400000000000000B400,
+				AA06B600000000000000B600,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
