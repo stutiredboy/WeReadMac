@@ -144,6 +144,35 @@ final class WebViewTests: XCTestCase {
     }
 
     @MainActor
+    func testFirstPersonalReviewSavesItsBookAndReaderPathTogether() async throws {
+        let store = NotesStore(inMemory: true)
+        let service = NotesCaptureService(store: store)
+        let reader = ReaderState()
+        let webView = makeWebView()
+        let handler = NotesCaptureHandler(captureService: service, readerState: reader)
+        webView.configuration.userContentController.add(handler, name: "notesCapture")
+        let observer = LoadObserver()
+        webView.navigationDelegate = observer
+        webView.loadHTMLString("""
+            <script>
+              window.webkit.messageHandlers.notesCapture.postMessage({
+                type: "reviewList", readerPath: location.pathname,
+                body: {reviews: [{bookId: "book", review: {
+                  reviewId: "review", bookTitle: "新书", content: "历史想法", type: 1
+                }}]}
+              });
+            </script>
+            """, baseURL: URL(string: "https://weread.qq.com/web/reader/history"))
+        await fulfillment(of: [observer.finished], timeout: 5)
+        await service.waitForPendingWrites()
+        let book = try XCTUnwrap(NotesSearchService(store: store).allNotes().first.map(BookNotes.init))
+        XCTAssertEqual(book.thoughts.first?.thoughtText, "历史想法")
+        XCTAssertEqual(book.readerURL?.absoluteString, "https://weread.qq.com/web/reader/history")
+        XCTAssertEqual(reader.currentBookId, "book")
+        XCTAssertEqual(reader.windowTitle, "新书")
+    }
+
+    @MainActor
     func testReviewListResolvesLocalTitleAndBookInfoCanTitleABookWithoutNotes() async throws {
         let store = NotesStore(inMemory: true)
         let service = NotesCaptureService(store: store)

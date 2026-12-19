@@ -6,13 +6,16 @@
 
     var WEREAD_DOMAINS = ['i.weread.qq.com', 'weread.qq.com'];
 
-    function isWeReadURL(url) {
-        if (!url) return false;
+    function parseWeReadURL(url) {
+        if (!url) return null;
         try {
             var parsed = new URL(url, window.location || 'https://weread.qq.com/');
-            return WEREAD_DOMAINS.some(function(d) { return parsed.hostname === d || parsed.hostname.endsWith('.' + d); });
+            var allowed = WEREAD_DOMAINS.some(function(d) {
+                return parsed.hostname === d || parsed.hostname.endsWith('.' + d);
+            });
+            return allowed ? parsed : null;
         } catch (e) {
-            return false;
+            return null;
         }
     }
 
@@ -131,10 +134,17 @@
         }
     }
 
-    async function fetchChapterInfos(bookId) {
-        if (!bookId || chapterCache[bookId]) return;
-        chapterCache[bookId] = true;
+    async function fetchChapterInfos(bookId, includeCached) {
+        if (!bookId) return;
         var chapterUrl = '/web/book/chapterInfos';
+        // A later page of reviews can arrive after the first chapter lookup completed.
+        if (chapterCache[bookId]) {
+            if (includeCached && chapterCache[bookId] !== true) {
+                sendToNative('chapterInfos', chapterUrl, 'POST', { bookId: bookId, chapters: chapterCache[bookId] });
+            }
+            return;
+        }
+        chapterCache[bookId] = true;
         try {
             var response = await origFetch.call(window, chapterUrl, {
                 method: 'POST',
@@ -176,14 +186,26 @@
         }
     }
 
+    function isPersonalReviewList(params, body) {
+        var mine = params.getAll('mine');
+        var types = params.getAll('listType');
+        if (body.mine !== undefined) mine.push(stringId(body.mine));
+        if (body.listType !== undefined) types.push(stringId(body.listType));
+        // Explicit public or conflicting flags always win, even with listType=11.
+        return (mine.length > 0 || types.length > 0)
+            && mine.every(function(value) { return value === '1'; })
+            && types.every(function(value) { return value === '11'; });
+    }
+
     // Return a callback for a confirmed response, or null for requests we can ignore.
     function prepareCapture(url, method, rawBody, readerPath) {
-        if (!isWeReadURL(url)) return null;
-        var path = url.split(/[?#]/, 1)[0].toLowerCase();
+        var parsed = parseWeReadURL(url);
+        if (!parsed) return null;
+        var path = parsed.pathname.toLowerCase();
         if (path.includes('bookmarklist')) {
             // A reader can have local notes even when this delta is empty or still in flight.
             if (readerPath.startsWith('/web/reader/')) {
-                var bookId = new URL(url, window.location).searchParams.get('bookId')
+                var bookId = parsed.searchParams.get('bookId')
                     || (tryParseJSON(rawBody) || {}).bookId;
                 if (bookId) sendToNative('readingBook', url, method, { bookId: bookId }, readerPath);
             }
@@ -193,6 +215,29 @@
                 // Each response can carry a different delta, including just removals.
                 sendToNative('bookmarkList', url, method, data, readerPath);
                 if (updated[0]) fetchBookInfo(updated[0].bookId, readerPath);
+            };
+        }
+        if (path.includes('review/list')) {
+            // Never let a public list POST fall through to the generic review write handler.
+            if ((method !== 'GET' && method !== 'POST') || !/\/review\/list\/?$/.test(path)) return null;
+            var request = tryParseJSON(rawBody) || {};
+            if (!isPersonalReviewList(parsed.searchParams, request)) return null;
+
+            var requestedBookId = parsed.searchParams.get('bookId') || stringId(request.bookId);
+            if (requestedBookId && readerPath.startsWith('/web/reader/')) {
+                sendToNative('readingBook', url, method, { bookId: requestedBookId }, readerPath);
+            }
+            return function(data) {
+                var reviews = Array.isArray(data.reviews) ? data.reviews : [];
+                if (!reviews.length && !(Array.isArray(data.removed) && data.removed.length)) return;
+                // List fields are already plaintext. Some responses leave the book ID in the request.
+                if (!data.bookId && requestedBookId) data = Object.assign({}, data, { bookId: requestedBookId });
+                sendToNative('reviewList', url, method, data, readerPath);
+                if (reviews.length) {
+                    var id = data.bookId || reviews[0]?.review?.bookId || reviews[0]?.bookId;
+                    fetchBookInfo(id, readerPath);
+                    fetchChapterInfos(id, true);
+                }
             };
         }
         if (method === 'GET' || method === 'HEAD') return null;
@@ -260,7 +305,7 @@
         var readerPath = window.location.pathname;
         var capture;
         if (rawBody == null && input && typeof input.clone === 'function' &&
-            method !== 'GET' && method !== 'HEAD' && isWeReadURL(url)) {
+            method !== 'GET' && method !== 'HEAD' && parseWeReadURL(url)) {
             // Clone before fetch consumes the original Request stream.
             try {
                 capture = input.clone().text().then(function(text) {

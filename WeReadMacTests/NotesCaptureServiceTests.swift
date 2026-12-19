@@ -404,6 +404,158 @@ final class NotesCaptureServiceTests: XCTestCase {
         wait(for: [expectation], timeout: 3.0)
     }
 
+    // MARK: - Personal review list
+
+    @MainActor
+    func testReviewListUnwrapsPlaintextAndDeduplicatesWithinAndAcrossBatches() async throws {
+        let nested: [String: Any] = ["reviewId": "outer", "review": [
+            "bookId": 42, "content": "YWJjZGVm", "abstract": "5L2g5aW9", "type": 1,
+            "chapterUid": 9, "chapterName": "第一章", "range": "12-34", "createTime": 1_700_000_000
+        ] as [String: Any]]
+        let flat: [String: Any] = [
+            "bookId": "42", "reviewId": 123, "content": "  保留换行\n", "createTime": 123.5,
+            "chapterName": "  ", "chapterTitle": "第二章"
+        ]
+        let inner: [String: Any] = ["bookId": "42", "review": [
+            "reviewId": "inner", "content": "想法", "createTime": NSNumber(value: 456)
+        ] as [String: Any]]
+        let payload = ["reviews": [nested, flat, inner, nested]]
+        service.processReviewList(payload: payload)
+        service.processReviewList(payload: payload)
+        service.processThought(payload: ["bookId": "42", "reviewId": "outer", "content": "late add"], rawMessage: [:])
+        await service.waitForPendingWrites()
+
+        let books = try store.viewContext.fetch(Book.fetchRequest())
+        XCTAssertEqual(books.count, 1)
+        let book = try XCTUnwrap(books.first)
+        XCTAssertEqual(book.bookId, "42")
+        let thoughts = book.visibleThoughts
+        XCTAssertEqual(thoughts.compactMap(\.reviewId), ["123", "inner", "outer"])
+        XCTAssertTrue(thoughts.allSatisfy { $0.thoughtId == $0.reviewId && $0.updatedAt == nil && $0.rawPayload != nil })
+        XCTAssertEqual(thoughts.map(\.createdAt), [123.5, 456, 1_700_000_000].map(Date.init(timeIntervalSince1970:)))
+        XCTAssertEqual(thoughts.first?.thoughtText, "  保留换行\n")
+        XCTAssertEqual(thoughts.first?.chapterTitle, "第二章")
+        let thought = try XCTUnwrap(thoughts.last)
+        XCTAssertEqual(thought.thoughtText, "YWJjZGVm")
+        XCTAssertEqual(thought.passageText, "5L2g5aW9")
+        XCTAssertEqual(thought.chapterUid, "9")
+        XCTAssertEqual(thought.chapterTitle, "第一章")
+        XCTAssertEqual(thought.range, "12-34")
+    }
+
+    @MainActor
+    func testReviewListUpdatesLiveAndLegacyThoughtsWithoutRegressingMissingFields() async throws {
+        service.processThought(payload: [
+            "bookId": "b", "reviewId": "live", "content": "old", "abstract": "before", "chapterTitle": "original"
+        ], rawMessage: ["timestamp": 123000.0])
+        service.processThought(payload: ["bookId": "b", "content": "legacy"], rawMessage: [:])
+        service.processThoughtReviewId(payload: ["bookId": "b", "reviewId": "server", "content": "legacy"])
+        let delta: [String: Any] = ["reviews": [
+            ["review": ["reviewId": "live", "content": "edited", "abstract": "after", "chapterName": "updated"]],
+            ["reviewId": "server", "content": "new", "chapterTitle": "chapter"]
+        ] as [[String: Any]]]
+        service.processReviewList(payload: delta)
+        await service.waitForPendingWrites()
+        let thoughts = try store.viewContext.fetch(Thought.fetchRequest())
+        XCTAssertEqual(thoughts.count, 2)
+        let live = try XCTUnwrap(thoughts.first { $0.reviewId == "live" })
+        let legacy = try XCTUnwrap(thoughts.first { $0.reviewId == "server" })
+        XCTAssertNotEqual(legacy.thoughtId, legacy.reviewId)
+        XCTAssertEqual(legacy.thoughtText, "new")
+        XCTAssertEqual(legacy.chapterTitle, "chapter")
+        XCTAssertEqual(live.thoughtText, "edited")
+        XCTAssertEqual(live.createdAt, Date(timeIntervalSince1970: 123))
+        let updatedAt = try XCTUnwrap(live.updatedAt)
+
+        service.processReviewList(payload: delta)
+        service.processReviewList(payload: ["reviews": [
+            ["reviewId": "live", "content": "edited", "chapterTitle": " \n"]
+        ]])
+        await service.waitForPendingWrites()
+        XCTAssertEqual(live.passageText, "after")
+        XCTAssertEqual(live.chapterTitle, "updated")
+        XCTAssertEqual(live.updatedAt, updatedAt)
+    }
+
+    @MainActor
+    func testReviewListMatchesThoughtIdAndPrioritizesBothRemovalFormats() async throws {
+        let entries = ["old", "remove", "both", "1"].map { ["reviewId": $0, "bookId": "b", "content": "initial"] }
+        service.processReviewList(payload: ["reviews": entries])
+        await service.waitForPendingWrites()
+        let existing = try store.viewContext.fetch(Thought.fetchRequest())
+        for thought in existing where thought.thoughtId == "old" || thought.thoughtId == "remove" {
+            thought.reviewId = nil
+        }
+        let both = try XCTUnwrap(existing.first { $0.reviewId == "both" })
+        both.thoughtId = "local-uuid"
+        try store.viewContext.save()
+
+        service.processReviewList(payload: ["removed": ["remove", "unknown", ["reviewId": true]] as [Any]])
+        service.processReviewList(payload: [
+            "reviews": [entries[2], ["reviewId": "old", "content": "backfilled"],
+                        ["reviewId": "never-insert", "bookId": "b", "content": "ignore"]],
+            "removed": [["reviewId": "both"], ["reviewId": "never-insert"]]
+        ])
+        await service.waitForPendingWrites()
+        let remaining = try store.viewContext.fetch(Thought.fetchRequest())
+        XCTAssertEqual(remaining.compactMap(\.thoughtId).sorted(), ["1", "old"])
+        let old = try XCTUnwrap(remaining.first { $0.thoughtId == "old" })
+        XCTAssertEqual(old.reviewId, "old")
+        XCTAssertEqual(old.thoughtText, "backfilled")
+    }
+
+    @MainActor
+    func testReviewListIgnoresLikesOtherTypesAndMalformedEntries() async throws {
+        service.processReviewList(payload: ["reviews": "bad", "removed": [NSNull(), "", [:]] as [Any]])
+        service.processReviewList(payload: ["reviews": [
+            NSNull(), 12, ["review": "bad"], ["bookId": "b", "content": "missing id"],
+            ["reviewId": "no-book", "content": "missing book"],
+            ["reviewId": "like", "bookId": "b", "like": 1],
+            ["reviewId": "blank", "bookId": "b", "content": " 　\n"],
+            ["reviewId": "bool", "bookId": "b", "content": "not a thought", "type": true],
+            ["reviewId": "other", "review": ["bookId": "b", "content": "not a thought", "type": 4]],
+            ["reviewId": "empty", "bookId": "b", "content": ""]
+        ] as [Any]])
+        await service.waitForPendingWrites()
+        XCTAssertEqual(try store.viewContext.count(for: Thought.fetchRequest()), 0)
+        XCTAssertEqual(try store.viewContext.count(for: Book.fetchRequest()), 0)
+    }
+
+    @MainActor
+    func testSyncedThoughtsCanBeBrowsedSearchedCopiedAndExported() async throws {
+        service.processReviewList(payload: [
+            "bookId": "b", "reviews": [["reviewId": "r", "content": "历史想法", "abstract": "相关原文", "chapterUid": 7]]
+        ])
+        service.processBookInfo(payload: ["bookId": "b", "title": "书名", "author": "作者", "cover": "https://example.org/c.jpg"])
+        service.processChapterInfos(payload: ["bookId": "b", "chapters": ["7": "章节名"]])
+        await service.waitForPendingWrites()
+
+        let browse = NotesWindowModel(store: store)
+        browse.open(bookId: "b")
+        let notes = try XCTUnwrap(browse.selectedBook)
+        let chapter = try XCTUnwrap(notes.chapters(filter: .thoughts, keyword: "原文").first)
+        XCTAssertEqual(chapter.title, "章节名")
+        XCTAssertEqual(chapter.thoughts.first?.copyText, "相关原文\n\n历史想法")
+        XCTAssertEqual(notes.coverURL?.absoluteString, "https://example.org/c.jpg")
+        let search = NotesSearchService(store: store)
+        for query in ["历史想法", "原文", "章节名", "书名"] {
+            XCTAssertEqual(search.search(keyword: query).flatMap(\.thoughts).compactMap(\.reviewId), ["r"])
+        }
+        let export = NotesExportService(store: store)
+        let books = browse.booksForExport(bookId: "b")
+        let markdown = export.exportToMarkdown(books: books)
+        let json = export.exportToJSON(books: books)
+        for text in ["书名", "作者", "章节名", "相关原文", "历史想法"] {
+            XCTAssertTrue(markdown.contains(text))
+            XCTAssertTrue(json.contains(text))
+        }
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let book = try XCTUnwrap((root["books"] as? [[String: Any]])?.first)
+        let thought = try XCTUnwrap((book["thoughts"] as? [[String: Any]])?.first)
+        XCTAssertEqual(thought["reviewId"] as? String, "r")
+        XCTAssertEqual(thought["thoughtId"] as? String, "r")
+    }
+
     // MARK: - ThoughtReviewId Tests
 
     func testProcessThoughtReviewIdAssignsId() {

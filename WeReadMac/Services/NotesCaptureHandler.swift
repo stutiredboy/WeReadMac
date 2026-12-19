@@ -28,7 +28,7 @@ final class NotesCaptureHandler: NSObject, WKScriptMessageHandler {
         let reader = readerLocation(for: message, type: type, payload: payload, path: body["readerPath"] as? String)
 
         switch type {
-        case "readingBook", "reviewList":
+        case "readingBook":
             if let reader { captureService.processReadingBook(reader) }
         case "highlight":
             captureService.processHighlight(payload: payload, rawMessage: body, reader: reader)
@@ -50,6 +50,8 @@ final class NotesCaptureHandler: NSObject, WKScriptMessageHandler {
             captureService.processChapterInfos(payload: payload)
         case "bookmarkList":
             captureService.processBookmarkList(payload: payload, reader: reader)
+        case "reviewList":
+            captureService.processReviewList(payload: payload, reader: reader)
         default:
             logger.info("Unknown message type: \(type)")
         }
@@ -74,9 +76,11 @@ final class NotesCaptureHandler: NSObject, WKScriptMessageHandler {
             let firstBookId = captureService.extractBookId(from: first)
             bookId = bookId ?? firstBookId
             if bookId == firstBookId { title = title ?? first["bookTitle"] as? String }
-        } else if type == "reviewList", let first = (payload["reviews"] as? [Any])?.first as? [String: Any] {
-            let review = first["review"] as? [String: Any]
-            bookId = bookId ?? review.flatMap(captureService.extractBookId) ?? captureService.extractBookId(from: first)
+        } else if type == "reviewList", let first = (payload["reviews"] as? [Any])?.first,
+                  let fields = captureService.reviewFields(from: first) {
+            let firstBookId = captureService.extractBookId(from: fields)
+            bookId = bookId ?? firstBookId
+            if bookId == firstBookId { title = title ?? fields["bookTitle"] as? String }
         }
         guard let id = bookId, let reader = ReaderLocation(bookId: id, path: path) else { return nil }
 
