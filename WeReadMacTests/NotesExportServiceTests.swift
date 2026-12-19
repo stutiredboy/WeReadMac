@@ -178,6 +178,21 @@ final class NotesExportServiceTests: XCTestCase {
         XCTAssertTrue(md.contains("Related passage"))
     }
 
+    func testMarkdownQuotesEveryLineOfHighlightsPassagesAndThoughts() throws {
+        let book = createTestBook()
+        let highlight = try XCTUnwrap(book.visibleHighlights.first)
+        let thought = try XCTUnwrap(book.visibleThoughts.first)
+        highlight.text = "划线一\n划线二\r\n\r\n划线三\r划线四\n"
+        thought.passageText = "原文一\r\n原文二\n\n原文三"
+        thought.thoughtText = "想法一\r想法二\r\n\n想法三"
+
+        let markdown = exportService.exportToMarkdown(book: book)
+        XCTAssertFalse(markdown.contains("\r"))
+        XCTAssertTrue(markdown.contains("\n> 划线一\n> 划线二\n>\n> 划线三\n> 划线四\n>\n>\n> — "))
+        XCTAssertTrue(markdown.contains("\n> **原文**: 原文一\n> 原文二\n>\n> 原文三\n"))
+        XCTAssertTrue(markdown.contains("\n> **想法**: 想法一\n> 想法二\n>\n> 想法三\n"))
+    }
+
     func testMarkdownExportExcludesDeletedItems() {
         let book = createTestBook()
         let md = exportService.exportToMarkdown(book: book)
@@ -243,6 +258,24 @@ final class NotesExportServiceTests: XCTestCase {
         let book = createTestBook()
         let json = exportService.exportToJSON(book: book)
         XCTAssertFalse(json.contains("Deleted thought"))
+    }
+
+    func testJSONExportsNumericHighlightStylesAndOmitsMissingFields() throws {
+        let book = createTestBook()
+        let highlight = try XCTUnwrap(book.visibleHighlights.first)
+        highlight.colorStyle = 3
+        highlight.styleRaw = 0
+
+        let data = Data(exportService.exportToJSON(book: book).utf8)
+        let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let books = try XCTUnwrap(root["books"] as? [[String: Any]])
+        let highlights = try XCTUnwrap(books.first?["highlights"] as? [[String: Any]])
+        let styled = try XCTUnwrap(highlights.first { $0["highlightId"] as? String == highlight.highlightId })
+        let unstyled = try XCTUnwrap(highlights.first { $0["highlightId"] as? String != highlight.highlightId })
+        XCTAssertEqual(styled["colorStyle"] as? Int, 3)
+        XCTAssertEqual(styled["styleRaw"] as? Int, 0)
+        XCTAssertNil(unstyled["colorStyle"])
+        XCTAssertNil(unstyled["styleRaw"])
     }
 
     func testMultiBookJSONExportOrderedAlphabetically() {

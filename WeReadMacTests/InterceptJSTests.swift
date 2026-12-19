@@ -149,6 +149,72 @@ final class InterceptJSTests: XCTestCase {
     }
 
     @MainActor
+    func testAddBookmarkUsesServerIdInPriorityOrder() async throws {
+        let result = try await runInterceptor("""
+            const xhr = new XMLHttpRequest();
+            for (const data of [
+                { bookmark: { bookmarkId: 'first' }, updated: [{ bookmarkId: 'second' }], bookmarkId: 'third' },
+                { updated: [{ bookmarkId: 42 }, { bookmarkId: 'ignored' }], bookmarkId: 'third' },
+                { bookmarkId: 'top' },
+                { updated: { 0: { bookmarkId: 'invalid' } }, bookmarkId: 'fallback' }
+            ]) {
+                xhr.start('/web/book/addBookmark', { bookId: 'b', markText: 'text' });
+                xhr.finish(200, data);
+            }
+            return messages.map(m => m.body.bookmarkId ?? '');
+            """)
+        XCTAssertEqual(result, ["first", "42", "top", "fallback"])
+    }
+
+    @MainActor
+    func testThoughtWritesIgnoreHTTPBusinessAndNetworkFailures() async throws {
+        let result = try await runInterceptor("""
+            for (const [url, body] of [
+                ['/web/review/add', { bookId: 'b', content: 'new' }],
+                ['/web/review/update', { bookId: 'b', reviewId: 'r', content: 'edit' }]
+            ]) {
+                const xhr = new XMLHttpRequest();
+                const failures = [[500, { reviewId: 'failed' }], [200, { errcode: -1 }], [200, { errCode: '7' }]];
+                for (const [status, data] of failures) {
+                    respond = async () => json(data, status);
+                    await window.fetch(url, post(body));
+                    xhr.start(url, body);
+                    xhr.finish(status, data, true);
+                }
+                respond = async () => { throw new Error('offline'); };
+                await window.fetch(url, post(body)).catch(() => {});
+                xhr.start(url, body);
+                xhr.dispatchEvent(new Event('error'));
+            }
+            await tick();
+            return messages.map(m => m.type);
+            """)
+        XCTAssertEqual(result, [])
+    }
+
+    @MainActor
+    func testThoughtWritesWaitForSuccessAndSendOneMessagePerWrite() async throws {
+        let result = try await runInterceptor("""
+            respond = async url => url === '/web/review/add'
+                ? json({ errcode: 0, review: { reviewId: 42 } }, 201) : json({});
+            const add = window.fetch('/web/review/add', post({ bookId: 'b', content: 'new' }));
+            const beforeAdd = messages.length;
+            await add;
+            await tick();
+
+            const xhr = new XMLHttpRequest();
+            xhr.start('/web/review/update', { bookId: 'b', reviewId: '42', content: 'edited' });
+            const beforeEdit = messages.length;
+            xhr.finish(200, { errCode: '0' }, true);
+            xhr.start('/web/review/add', { bookId: 'b', content: 'no id' });
+            xhr.finish(200, {});
+            return [String(beforeAdd), String(beforeEdit), typeof messages[0]?.body.reviewId,
+                ...messages.map(m => [m.type, m.body.content, m.body.reviewId].join('/'))];
+            """)
+        XCTAssertEqual(result, ["0", "1", "string", "thought/new/42", "updateThought/edited/42", "thought/no id/"])
+    }
+
+    @MainActor
     func testDecodeOnceAndPreserveUnalignedInvalidOrControlText() async throws {
         let result = try await runInterceptor("""
             const xhr = new XMLHttpRequest();
@@ -157,12 +223,12 @@ final class InterceptJSTests: XCTestCase {
                 xhr.finish(200, {});
             }
             xhr.start('/web/review/add', { bookId: 'b', content: btoa('YWJjZGVm') });
-            xhr.finish(200, { reviewId: 'review' });
+            xhr.finish(200, { reviewId: 'review', review: { reviewId: 'ignored' } });
             return messages.map(m => [m.type, m.body.markText || m.body.content, m.body.reviewId].join('/'));
             """)
         XCTAssertEqual(result, [
             "highlight/你好/", "highlight/YWJjZGVm/", "highlight/YWJjZGVmZw/", "highlight/wygxMjM=/",
-            "highlight/YWJjAA==/", "highlight/var i = 0;/", "thought/YWJjZGVm/", "thoughtReviewId/YWJjZGVm/review"
+            "highlight/YWJjAA==/", "highlight/var i = 0;/", "thought/YWJjZGVm/review"
         ])
     }
 
