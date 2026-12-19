@@ -140,4 +140,15 @@ final class HighlightColorStyleTests: XCTestCase {
             }
         }
     }
+
+    func testColorNamesMapping() {
+        XCTAssertEqual(HighlightColorPalette.name(forColorStyle: 1), "红色")
+        XCTAssertEqual(HighlightColorPalette.name(forColorStyle: 2), "紫色")
+        XCTAssertEqual(HighlightColorPalette.name(forColorStyle: 3), "蓝色")
+        XCTAssertEqual(HighlightColorPalette.name(forColorStyle: 4), "绿色")
+        XCTAssertEqual(HighlightColorPalette.name(forColorStyle: 5), "黄色")
+        for style: Int16? in [nil, 0, -1, 6, 99] {
+            XCTAssertNil(HighlightColorPalette.name(forColorStyle: style))
+        }
+    }
 }

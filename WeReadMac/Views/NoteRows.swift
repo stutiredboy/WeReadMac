@@ -15,8 +15,17 @@ struct HighlightRow: View {
         HighlightColorPalette.foregroundColor(forColorStyle: highlight.colorStyle, colorScheme: colorScheme)
     }
 
+    private var badgeIcon: String? {
+        switch highlight.highlightType {
+        case "marker": return "highlighter"
+        case "wavy": return "water.waves"
+        case "straight", nil: return "minus"
+        default: return nil
+        }
+    }
+
     var body: some View {
-        NoteRow(presentation: presentation, badge: highlight.typeName, tint: ink,
+        NoteRow(presentation: presentation, badge: highlight.typeName, badgeIcon: badgeIcon, tint: ink,
                 chapter: highlight.chapterTitle, date: highlight.createdAt,
                 copyLabel: "复制划线原文", copyText: { highlight.text },
                 deleteLabel: "删除划线", onDelete: onDelete) {
@@ -35,12 +44,23 @@ struct HighlightRow: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
                 .background(background, in: RoundedRectangle(cornerRadius: 5))
-        } else if let ink, highlight.highlightType == "straight" || highlight.highlightType == "wavy" {
-            text.underline(true, pattern: highlight.highlightType == "wavy" ? .dot : .solid, color: ink)
-                .foregroundStyle(ink)
+        } else if let ink, highlight.highlightType == "straight" {
+            text.foregroundStyle(ink)
                 .padding(.leading, 11)
                 .overlay(alignment: .leading) {
-                    Capsule().fill(ink).frame(width: 3)
+                    Capsule()
+                        .fill(ink)
+                        .frame(width: 3)
+                        .padding(.vertical, 2)
+                }
+        } else if let ink, highlight.highlightType == "wavy" {
+            text.foregroundStyle(ink)
+                .padding(.leading, 12)
+                .overlay(alignment: .leading) {
+                    VerticalWaveLine()
+                        .stroke(ink, style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+                        .frame(width: 5)
+                        .padding(.vertical, 2)
                 }
         } else {
             text
@@ -78,6 +98,7 @@ struct ThoughtRow: View {
 private struct NoteRow<Content: View>: View {
     let presentation: NotePresentation
     let badge: String
+    var badgeIcon: String? = nil
     let tint: Color?
     let chapter: String?
     let date: Date?
@@ -118,7 +139,14 @@ private struct NoteRow<Content: View>: View {
                 .onPreferenceChange(NoteOverflow.self) { canExpand = $0 }
 
             HStack(spacing: 8) {
-                Text(badge)
+                HStack(spacing: 4) {
+                    if let badgeIcon {
+                        Image(systemName: badgeIcon)
+                            .font(.system(size: 10, weight: .semibold))
+                            .accessibilityHidden(true)
+                    }
+                    Text(badge)
+                }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(tint ?? .primary)
                     .padding(.horizontal, 7)
@@ -178,6 +206,31 @@ private struct NoteRow<Content: View>: View {
             .lineLimit(limit)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct VerticalWaveLine: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        guard rect.height > 0 else { return path }
+
+        let midX = rect.midX
+        let halfPeriod: CGFloat = 4.5
+        let amplitude = min(rect.width / 2, 1.6)
+
+        var y = rect.minY
+        var direction: CGFloat = 1
+        path.move(to: CGPoint(x: midX, y: y))
+
+        while y < rect.maxY {
+            let nextY = min(y + halfPeriod, rect.maxY)
+            let progress = (nextY - y) / halfPeriod
+            let control = CGPoint(x: midX + direction * amplitude * 1.8 * progress, y: (y + nextY) / 2)
+            path.addQuadCurve(to: CGPoint(x: midX, y: nextY), control: control)
+            y = nextY
+            direction *= -1
+        }
+        return path
     }
 }
 

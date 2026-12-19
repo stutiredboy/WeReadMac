@@ -4,8 +4,13 @@ import SwiftUI
 struct NotesListView: View {
     @Binding var browseRequest: BrowseNotesRequest?
     @StateObject private var model = NotesWindowModel()
+    @State private var bookFilterText = ""
     @State private var exportedURL: URL?
     @State private var exportError: String?
+
+    private var filteredBooks: [BookNotes] {
+        model.results.filter { $0.matchesBookQuery(bookFilterText) }
+    }
 
     var body: some View {
         ZStack {
@@ -14,7 +19,7 @@ struct NotesListView: View {
             } else {
                 NavigationSplitView {
                     bookSidebar
-                        .navigationSplitViewColumnWidth(min: 170, ideal: 210, max: 260)
+                        .navigationSplitViewColumnWidth(min: 190, ideal: 225, max: 280)
                 } detail: {
                     if let book = model.selectedBook {
                         BookDetailView(book: book) { model.pendingDeletion = $0 }
@@ -97,41 +102,68 @@ struct NotesListView: View {
         // Only the first callback should consume it and change the selection.
         guard let request = browseRequest else { return }
         browseRequest = nil
+        bookFilterText = ""
         model.open(bookId: request.bookId)
     }
 
     private var bookSidebar: some View {
-        ScrollViewReader { proxy in
-            List(model.results, selection: Binding(get: { model.selectedBookId }, set: model.selectBook)) { book in
-                HStack {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(book.title)
-                            .font(.body.weight(.medium))
-                            .lineLimit(2)
-                        Text(book.author)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    Text("\(book.totalCount)")
-                        .font(.caption.monospacedDigit())
+        VStack(spacing: 0) {
+            NotesSearchField(prompt: "筛选书名或作者", text: $bookFilterText)
+                .controlSize(.small)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            Divider()
+            if filteredBooks.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "books.vertical")
+                        .font(.system(size: 24, weight: .light))
                         .foregroundStyle(.secondary)
-                        .fixedSize()
+                        .accessibilityHidden(true)
+                    Text("无匹配书籍")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.vertical, 4)
-                .tag(book.id)
-                .help(book.title)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(book.title)，\(book.author)，\(book.totalCount) 条笔记")
-                .accessibilityAddTraits(.isStaticText)
-            }
-            .listStyle(.sidebar)
-            .onAppear {
-                if let id = model.selectedBookId { proxy.scrollTo(id) }
-            }
-            .onChange(of: model.selectedBookId) { id in
-                if let id { proxy.scrollTo(id) }
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    List(filteredBooks, selection: Binding(get: { model.selectedBookId }, set: model.selectBook)) { book in
+                        HStack(spacing: 10) {
+                            BookCoverThumbnail(url: book.coverURL, width: 30, height: 42, cornerRadius: 4)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(book.title)
+                                    .font(.body.weight(.medium))
+                                    .lineLimit(2)
+                                Text(book.author)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Text("\(book.totalCount)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                        }
+                        .padding(.vertical, 4)
+                        .tag(book.id)
+                        .help(book.title)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(book.title)，\(book.author)，\(book.totalCount) 条笔记")
+                        .accessibilityAddTraits(.isStaticText)
+                    }
+                    .listStyle(.sidebar)
+                    .onAppear {
+                        if let id = model.selectedBookId, filteredBooks.contains(where: { $0.id == id }) {
+                            proxy.scrollTo(id)
+                        }
+                    }
+                    .onChange(of: model.selectedBookId) { id in
+                        if let id, filteredBooks.contains(where: { $0.id == id }) {
+                            proxy.scrollTo(id)
+                        }
+                    }
+                }
             }
         }
     }
@@ -168,30 +200,35 @@ private struct BookDetailView: View {
     let book: BookNotes
     let onDelete: (NSManagedObjectID) -> Void
     @State private var filter: BookNotes.Filter = .all
+    @State private var selectedColorStyle: Int16?
     @State private var keyword = ""
 
     var body: some View {
-        let chapters = book.chapters(filter: filter, keyword: keyword)
+        let availableColorStyles = book.availableColorStyles
+        let chapters = book.chapters(filter: filter, colorStyle: selectedColorStyle, keyword: keyword)
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(book.title)
-                        .font(.title2.weight(.semibold))
-                        .lineLimit(2)
-                        .help(book.title)
-                        .textSelection(.enabled)
-                    HStack {
-                        Text(book.author)
-                            .lineLimit(1)
+                HStack(alignment: .center, spacing: 14) {
+                    BookCoverThumbnail(url: book.coverURL, width: 44, height: 60, cornerRadius: 6)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(book.title)
+                            .font(.title2.weight(.semibold))
+                            .lineLimit(2)
+                            .help(book.title)
                             .textSelection(.enabled)
-                        Spacer()
-                        Text("划线 \(book.highlights.count) 条 · 想法 \(book.thoughts.count) 条")
-                            .fixedSize()
+                        HStack {
+                            Text(book.author)
+                                .lineLimit(1)
+                                .textSelection(.enabled)
+                            Spacer()
+                            Text("划线 \(book.highlights.count) 条 · 想法 \(book.thoughts.count) 条")
+                                .fixedSize()
+                        }
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                     }
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
                 }
-                HStack(spacing: 14) {
+                HStack(spacing: 10) {
                     Picker("笔记类型", selection: $filter) {
                         ForEach(BookNotes.Filter.allCases, id: \.self) { type in
                             Text(type.rawValue).tag(type)
@@ -200,11 +237,27 @@ private struct BookDetailView: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
                     .fixedSize()
+                    if !availableColorStyles.isEmpty {
+                        HighlightColorFilterBar(styles: availableColorStyles,
+                                                selectedColorStyle: $selectedColorStyle)
+                            .fixedSize()
+                    }
                     NotesSearchField(prompt: "搜索本书笔记或章节", text: $keyword)
                 }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
+            .onChange(of: filter) { newFilter in
+                if newFilter == .thoughts { selectedColorStyle = nil }
+            }
+            .onChange(of: selectedColorStyle) { newColor in
+                if newColor != nil && filter == .thoughts { filter = .highlights }
+            }
+            .onChange(of: availableColorStyles) { styles in
+                if let selected = selectedColorStyle, !styles.contains(selected) {
+                    selectedColorStyle = nil
+                }
+            }
             Divider()
             if chapters.isEmpty {
                 NotesEmptyState(isSearching: true)
@@ -220,5 +273,100 @@ private struct BookDetailView: View {
                 .background(Color(nsColor: .textBackgroundColor))
             }
         }
+    }
+}
+
+private struct HighlightColorFilterBar: View {
+    let styles: [Int16]
+    @Binding var selectedColorStyle: Int16?
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                selectedColorStyle = nil
+            } label: {
+                Text("全部颜色")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(selectedColorStyle == nil ? Color.primary : Color.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        selectedColorStyle == nil ? Color.primary.opacity(0.10) : Color.clear,
+                        in: Capsule()
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(selectedColorStyle == nil ? "当前显示全部颜色" : "清除颜色筛选")
+            .accessibilityLabel("全部颜色")
+            .accessibilityAddTraits(selectedColorStyle == nil ? .isSelected : [])
+
+            ForEach(styles, id: \.self) { style in
+                if let color = HighlightColorPalette.color(forColorStyle: style),
+                   let colorName = HighlightColorPalette.name(forColorStyle: style) {
+                    let isSelected = selectedColorStyle == style
+                    Button {
+                        selectedColorStyle = isSelected ? nil : style
+                    } label: {
+                        ZStack {
+                            if isSelected {
+                                Circle()
+                                    .strokeBorder(Color.primary, lineWidth: 1.75)
+                                    .frame(width: 18, height: 18)
+                            }
+                            Circle()
+                                .fill(color)
+                                .frame(width: 12, height: 12)
+                                .overlay {
+                                    Circle()
+                                        .strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5)
+                                }
+                        }
+                        .frame(width: 22, height: 22)
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(isSelected ? "取消按\(colorName)筛选" : "按\(colorName)筛选")
+                    .accessibilityLabel("按\(colorName)筛选")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+        }
+    }
+}
+
+private struct BookCoverThumbnail: View {
+    let url: URL?
+    let width: CGFloat
+    let height: CGFloat
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            Color.primary.opacity(0.06)
+            Image(systemName: "book.closed")
+                .font(.system(size: max(12, width * 0.42), weight: .light))
+                .foregroundStyle(.secondary)
+            if let url {
+                AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.15))) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    case .empty, .failure:
+                        Color.clear
+                    @unknown default:
+                        Color.clear
+                    }
+                }
+            }
+        }
+        .frame(width: width, height: height)
+        .clipShape(shape)
+        .overlay {
+            shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+        }
+        .accessibilityHidden(true)
     }
 }

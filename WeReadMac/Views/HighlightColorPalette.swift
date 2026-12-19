@@ -25,6 +25,17 @@ enum HighlightColorPalette {
         color(forColorStyle: colorStyle)?.opacity(colorScheme == .dark ? 0.30 : 0.24)
     }
 
+    static func name(forColorStyle colorStyle: Int16?) -> String? {
+        switch colorStyle {
+        case 1: return "红色"
+        case 2: return "紫色"
+        case 3: return "蓝色"
+        case 4: return "绿色"
+        case 5: return "黄色"
+        default: return nil
+        }
+    }
+
     private static func rgb(_ value: UInt32) -> Color {
         Color(.sRGB, red: Double(value >> 16) / 255,
               green: Double((value >> 8) & 0xff) / 255, blue: Double(value & 0xff) / 255)

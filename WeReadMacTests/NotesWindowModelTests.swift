@@ -150,4 +150,114 @@ final class NotesWindowModelTests: XCTestCase {
         XCTAssertEqual(model.booksForExport(bookId: "a").first?.visibleHighlights.count, 2)
         XCTAssertEqual(model.booksForExport(bookId: nil).count, 2)
     }
+
+    func testBookColorFilterCoverURLAndBookQuery() async throws {
+        let store = NotesStore(inMemory: true)
+        let capture = NotesCaptureService(store: store)
+        let model = NotesWindowModel(store: store)
+
+        // Book "a": mixed colored/uncolored highlights, thoughts, valid https coverURL
+        capture.processThought(payload: [
+            "bookId": "a", "chapterUid": 10, "chapterTitle": "第一章", "content": "想法内容"
+        ], rawMessage: [:])
+        capture.processHighlight(payload: [
+            "bookId": "a", "bookmarkId": "h1", "chapterUid": 10, "markText": "红色重点", "colorStyle": 1
+        ], rawMessage: [:])
+        capture.processHighlight(payload: [
+            "bookId": "a", "bookmarkId": "h2", "chapterUid": 10, "markText": "红色另一条", "colorStyle": 1
+        ], rawMessage: [:])
+        capture.processHighlight(payload: [
+            "bookId": "a", "bookmarkId": "h3", "chapterUid": 10, "markText": "黄色标注", "colorStyle": 5
+        ], rawMessage: [:])
+        capture.processHighlight(payload: [
+            "bookId": "a", "bookmarkId": "h4", "chapterUid": 10, "markText": "无颜色历史划线"
+        ], rawMessage: [:])
+        capture.processHighlight(payload: [
+            "bookId": "a", "bookmarkId": "h5", "chapterUid": 10, "markText": "未知颜色", "colorStyle": 99
+        ], rawMessage: [:])
+        capture.processBookInfo(payload: [
+            "bookId": "a", "title": "Swift 设计指南", "author": "Zhang San",
+            "cover": "https://cdn.weread.qq.com/cover/a.jpg"
+        ])
+
+        // Book "b": no colored highlights, malformed URL
+        capture.processHighlight(payload: [
+            "bookId": "b", "bookmarkId": "hb", "markText": "普通划线"
+        ], rawMessage: [:])
+        capture.processBookInfo(payload: [
+            "bookId": "b", "title": "空白封面", "author": "李四", "cover": "not a valid url"
+        ])
+
+        // Book "c": blank coverURL
+        capture.processHighlight(payload: [
+            "bookId": "c", "bookmarkId": "hc", "markText": "普通划线"
+        ], rawMessage: [:])
+        capture.processBookInfo(payload: [
+            "bookId": "c", "title": "无封面", "author": "王五", "cover": "   "
+        ])
+
+        // Book "d": file:// coverURL (should be rejected)
+        capture.processHighlight(payload: [
+            "bookId": "d", "bookmarkId": "hd", "markText": "普通划线"
+        ], rawMessage: [:])
+        capture.processBookInfo(payload: [
+            "bookId": "d", "title": "本地路径封面", "author": "赵六", "cover": "file:///tmp/cover.png"
+        ])
+
+        try await expectUpdate {
+            model.results.count == 4
+                && model.results.first { $0.id == "a" }?.title == "Swift 设计指南"
+                && model.results.first { $0.id == "d" }?.title == "本地路径封面"
+        }
+        let bookA = try XCTUnwrap(model.results.first { $0.id == "a" })
+        let bookB = try XCTUnwrap(model.results.first { $0.id == "b" })
+        let bookC = try XCTUnwrap(model.results.first { $0.id == "c" })
+        let bookD = try XCTUnwrap(model.results.first { $0.id == "d" })
+
+        // availableColorStyles: sorted unique known styles only
+        XCTAssertEqual(bookA.availableColorStyles, [1, 5])
+        XCTAssertTrue(bookB.availableColorStyles.isEmpty)
+
+        // colorStyle: nil returns all highlights and thoughts
+        let allChapters = bookA.chapters(filter: .all, colorStyle: nil)
+        XCTAssertEqual(allChapters.count, 1)
+        XCTAssertEqual(allChapters.first?.highlights.count, 5)
+        XCTAssertEqual(allChapters.first?.thoughts.count, 1)
+
+        // colorStyle: 1 with .all and .highlights returns only red highlights and hides thoughts
+        let redAll = bookA.chapters(filter: .all, colorStyle: 1)
+        XCTAssertEqual(redAll.first?.highlights.map(\.text), ["红色重点", "红色另一条"])
+        XCTAssertEqual(redAll.first?.thoughts.count, 0)
+
+        let redHighlights = bookA.chapters(filter: .highlights, colorStyle: 1)
+        XCTAssertEqual(redHighlights.first?.highlights.map(\.text), ["红色重点", "红色另一条"])
+        XCTAssertEqual(redHighlights.first?.thoughts.count, 0)
+
+        // colorStyle: 1 with .thoughts returns empty
+        XCTAssertTrue(bookA.chapters(filter: .thoughts, colorStyle: 1).isEmpty)
+
+        // colorStyle: 1 + keyword matches text and resolved chapter title (even though title came from hidden thought)
+        let redKeywordText = bookA.chapters(filter: .all, colorStyle: 1, keyword: "重点")
+        XCTAssertEqual(redKeywordText.first?.highlights.map(\.text), ["红色重点"])
+        let redKeywordChapter = bookA.chapters(filter: .all, colorStyle: 1, keyword: "第一章")
+        XCTAssertEqual(redKeywordChapter.first?.title, "第一章")
+        XCTAssertEqual(redKeywordChapter.first?.highlights.map(\.text), ["红色重点", "红色另一条"])
+        XCTAssertEqual(redKeywordChapter.first?.thoughts.count, 0)
+
+        // Unused color returns empty
+        XCTAssertTrue(bookA.chapters(filter: .all, colorStyle: 4).isEmpty)
+
+        // coverURL parsing
+        XCTAssertEqual(bookA.coverURL, URL(string: "https://cdn.weread.qq.com/cover/a.jpg"))
+        XCTAssertNil(bookB.coverURL)
+        XCTAssertNil(bookC.coverURL)
+        XCTAssertNil(bookD.coverURL)
+
+        // matchesBookQuery
+        XCTAssertTrue(bookA.matchesBookQuery(""))
+        XCTAssertTrue(bookA.matchesBookQuery("  \n"))
+        XCTAssertTrue(bookA.matchesBookQuery("swift"))
+        XCTAssertTrue(bookA.matchesBookQuery("zhang san"))
+        XCTAssertFalse(bookA.matchesBookQuery("不存在的书"))
+    }
 }

@@ -55,9 +55,20 @@ struct BookNotes: Identifiable {
     let id: String
     let title: String
     let author: String
+    let coverURL: URL?
     let highlights: [HighlightItem]
     let thoughts: [ThoughtItem]
     var totalCount: Int { highlights.count + thoughts.count }
+
+    var availableColorStyles: [Int16] {
+        var styles = Set<Int16>()
+        for item in highlights {
+            if let style = item.colorStyle, HighlightColorPalette.name(forColorStyle: style) != nil {
+                styles.insert(style)
+            }
+        }
+        return styles.sorted()
+    }
 
     init(_ result: BookSearchResult) {
         func nonBlank(_ value: String?) -> String? {
@@ -65,9 +76,20 @@ struct BookNotes: Identifiable {
             return value
         }
 
+        func remoteURL(_ value: String?) -> URL? {
+            guard let raw = nonBlank(value),
+                  let url = URL(string: raw),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                return nil
+            }
+            return url
+        }
+
         id = result.id
         title = result.book.displayTitle
         author = result.book.displayAuthor
+        coverURL = remoteURL(result.book.coverURL)
         highlights = result.highlights.map {
             HighlightItem(id: $0.objectID, text: $0.text ?? "", highlightType: $0.highlightType,
                           colorStyle: $0.colorStyle?.int16Value, chapterUid: nonBlank($0.chapterUid),
@@ -79,9 +101,15 @@ struct BookNotes: Identifiable {
         }
     }
 
+    func matchesBookQuery(_ query: String) -> Bool {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        return title.localizedStandardContains(trimmed) || author.localizedStandardContains(trimmed)
+    }
+
     // Metadata can arrive after the note. Resolve titles across both types before
     // filtering so a thought can still use the title from a hidden highlight.
-    func chapters(filter: Filter = .all, keyword: String = "") -> [Chapter] {
+    func chapters(filter: Filter = .all, colorStyle: Int16? = nil, keyword: String = "") -> [Chapter] {
         let query = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         var titles: [String: String] = [:]
         for item in highlights {
@@ -103,6 +131,7 @@ struct BookNotes: Identifiable {
         var groups: [String: Chapter] = [:]
         if filter != .thoughts {
             for item in highlights {
+                guard colorStyle == nil || item.colorStyle == colorStyle else { continue }
                 let group = chapter(item.chapterUid, item.chapterTitle)
                 if query.isEmpty || group.title.localizedStandardContains(query)
                     || item.text.localizedStandardContains(query) {
@@ -110,7 +139,7 @@ struct BookNotes: Identifiable {
                 }
             }
         }
-        if filter != .highlights {
+        if filter != .highlights && colorStyle == nil {
             for item in thoughts {
                 let group = chapter(item.chapterUid, item.chapterTitle)
                 if query.isEmpty || group.title.localizedStandardContains(query)
