@@ -7,62 +7,31 @@
     var WEREAD_DOMAINS = ['i.weread.qq.com', 'weread.qq.com'];
 
     function isWeReadURL(url) {
-        // Handle relative URLs — if the page is weread.qq.com, relative URLs are WeRead requests
-        if (!url || url.length === 0) return false;
-        if (url.startsWith('/')) return true;
+        if (!url) return false;
         try {
-            var parsed = new URL(url);
+            var parsed = new URL(url, window.location || 'https://weread.qq.com/');
             return WEREAD_DOMAINS.some(function(d) { return parsed.hostname === d || parsed.hostname.endsWith('.' + d); });
         } catch (e) {
-            // If URL parsing fails, it's likely a relative URL
-            return true;
+            return false;
         }
     }
 
-    function classifyMessage(url, method, body) {
-        var lowerUrl = url.toLowerCase();
+    function classifyMessage(path, method, body) {
+        var deleting = method === 'DELETE' || path.includes('delete') || path.includes('remove');
 
-        // Highlight/bookmark related
-        if (lowerUrl.indexOf('bookmark') !== -1 || lowerUrl.indexOf('markbook') !== -1) {
-            if (method === 'DELETE' || lowerUrl.indexOf('delete') !== -1 || lowerUrl.indexOf('remove') !== -1) {
-                return 'deleteHighlight';
-            }
-            // updateBookmark only carries bookmarkId + style/colorStyle (no markText)
-            if (lowerUrl.indexOf('updatebookmark') !== -1) {
-                return 'updateHighlight';
-            }
-            if (body && typeof body === 'object' && body.bookmarkId && !body.markText &&
-                (body.colorStyle !== undefined || body.style !== undefined)) {
-                return 'updateHighlight';
-            }
-            return 'highlight';
+        if (path.includes('review') || path.includes('thought')) {
+            if (deleting) return 'deleteThought';
+            return path.includes('update') ? 'updateThought' : 'thought';
         }
 
-        // Thought/review related
-        if (lowerUrl.indexOf('review') !== -1 || lowerUrl.indexOf('thought') !== -1) {
-            if (method === 'DELETE' || lowerUrl.indexOf('delete') !== -1 || lowerUrl.indexOf('remove') !== -1) {
-                return 'deleteThought';
-            }
-            if (lowerUrl.indexOf('update') !== -1) {
-                return 'updateThought';
-            }
-            return 'thought';
+        // A bookmarkId alone can also occur in read-only requests.
+        if (body.bookmarkId && deleting) return 'deleteHighlight';
+        if (body.bookmarkId && (path.includes('updatebookmark') ||
+            (!body.markText && (body.style !== undefined || body.colorStyle !== undefined)))) {
+            return 'updateHighlight';
         }
-
-        // Also check body for bookmarkId or markText to catch highlights sent to generic endpoints
-        if (body && typeof body === 'object') {
-            if (body.bookmarkId && !body.markText) {
-                return 'deleteHighlight';
-            }
-            if (body.markText || body.bookmarkId) {
-                if (method === 'DELETE' || lowerUrl.indexOf('delete') !== -1 || lowerUrl.indexOf('remove') !== -1) return 'deleteHighlight';
-                return 'highlight';
-            }
-            if (body.reviewId && body.content) {
-                return 'thought';
-            }
-        }
-
+        if (body.markText) return 'highlight';
+        if (body.reviewId && body.content) return 'thought';
         return null;
     }
 
@@ -90,237 +59,222 @@
     }
 
     function tryDecodeBase64(str) {
-        if (!str || typeof str !== 'string') return str;
-        // Check if the string looks like base64 (only contains base64 chars and is long enough)
-        if (!/^[A-Za-z0-9+/]+=*$/.test(str) || str.length < 8) return str;
+        if (typeof str !== 'string' || str.length < 8 || str.length % 4 !== 0 ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(str)) return str;
         try {
-            var decoded = decodeURIComponent(escape(atob(str)));
-            // If decoded result contains mostly printable characters, it's likely valid
-            if (decoded && decoded.length > 0) return decoded;
+            var binary = atob(str);
+            if (btoa(binary) !== str) return str;
+            var bytes = Uint8Array.from(binary, function(c) { return c.charCodeAt(0); });
+            var decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+            if (decoded.trim() && !/[\u0000-\u001f\u007f-\u009f]/.test(decoded)) return decoded;
         } catch (e) {
-            // Not valid base64 or not valid UTF-8, return original
+            // Plain text can look like Base64 without being valid UTF-8.
         }
         return str;
     }
 
     function decodePayloadFields(body) {
-        if (!body || typeof body !== 'object') return body;
-        var decoded = {};
-        var base64Fields = ['markText', 'content', 'abstract', 'chapterTitle', 'bookTitle', 'bookAuthor'];
-        for (var key in body) {
-            if (body.hasOwnProperty(key)) {
-                if (base64Fields.indexOf(key) !== -1 && typeof body[key] === 'string') {
-                    decoded[key] = tryDecodeBase64(body[key]);
-                } else {
-                    decoded[key] = body[key];
-                }
-            }
-        }
+        var decoded = Object.assign({}, body);
+        ['markText', 'content', 'abstract', 'chapterTitle', 'bookTitle', 'bookAuthor'].forEach(function(key) {
+            if (typeof decoded[key] === 'string') decoded[key] = tryDecodeBase64(decoded[key]);
+        });
         return decoded;
     }
 
-    // Caches to avoid repeated API calls
-    var bookInfoCache = {};
-    var chapterCache = {}; // bookId → { chapterUid → title }
+    function isSuccessStatus(status) {
+        return status >= 200 && status < 300;
+    }
 
-    function fetchBookInfo(bookId) {
+    function isSuccessJSON(data) {
+        // A login page or an unreadable response cannot confirm a write.
+        if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+        return ['errcode', 'errCode'].every(function(key) {
+            return data[key] === undefined || data[key] === 0 || data[key] === '0';
+        });
+    }
+
+    async function readResponse(response) {
+        if (!isSuccessStatus(response.status)) return null;
+        if (response.status === 204 || response.status === 205) return {};
+        return response.json();
+    }
+
+    var bookInfoCache = Object.create(null);
+    var chapterCache = Object.create(null);
+
+    async function fetchBookInfo(bookId) {
         if (!bookId || bookInfoCache[bookId]) return;
         bookInfoCache[bookId] = true;
-
         var infoUrl = '/web/book/info?bookId=' + encodeURIComponent(bookId);
-        origFetch.call(window, infoUrl, { method: 'GET', credentials: 'include' })
-            .then(function(resp) { return resp.json(); })
-            .then(function(info) {
-                if (info && (info.title || info.author || info.cover)) {
-                    sendToNative('bookInfo', infoUrl, 'GET', {
-                        bookId: bookId,
-                        title: info.title || '',
-                        author: info.author || '',
-                        cover: info.cover || '',
-                        publisher: info.publisher || '',
-                        isbn: info.isbn || ''
-                    });
-                    console.log('[WeReadMac] Fetched book info for: ' + bookId + ' → ' + (info.title || ''));
-                }
-            })
-            .catch(function(e) {
-                bookInfoCache[bookId] = false;
-                console.log('[WeReadMac] Failed to fetch book info for: ' + bookId, e);
-            });
-    }
-
-    function fetchChapterInfos(bookId) {
-        if (!bookId || chapterCache[bookId]) return;
-        chapterCache[bookId] = true; // Mark as in-flight
-
-        var chapterUrl = '/web/book/chapterInfos';
-        origFetch.call(window, chapterUrl, {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ bookIds: [bookId], sinces: { }, bookVersions: {} })
-        })
-            .then(function(resp) { return resp.json(); })
-            .then(function(result) {
-                if (!result || !result.data || !result.data.length) return;
-                var chapters = {};
-                var bookData = result.data[0];
-                if (bookData && bookData.updated) {
-                    bookData.updated.forEach(function(ch) {
-                        if (ch.chapterUid && ch.title) {
-                            chapters[String(ch.chapterUid)] = ch.title;
-                        }
-                    });
-                }
-                chapterCache[bookId] = chapters;
-                // Send all chapter mappings to native
-                sendToNative('chapterInfos', chapterUrl, 'POST', {
-                    bookId: bookId,
-                    chapters: chapters
-                });
-                console.log('[WeReadMac] Fetched ' + Object.keys(chapters).length + ' chapters for: ' + bookId);
-            })
-            .catch(function(e) {
-                chapterCache[bookId] = false;
-                console.log('[WeReadMac] Failed to fetch chapter infos for: ' + bookId, e);
-            });
-    }
-
-    // Track in-flight bookmark list syncs per bookId to skip duplicate requests
-    var bookmarkListSyncing = {};
-
-    function processReviewAddResponse(url, responseBody, requestBody) {
-        var data = tryParseJSON(responseBody);
-        if (!data || !data.reviewId) return;
-
-        // Merge request fields with response reviewId for matching on native side
-        var reqBody = tryParseJSON(requestBody) || {};
-        var merged = {
-            reviewId: String(data.reviewId),
-            bookId: reqBody.bookId,
-            content: reqBody.content,
-            abstract: reqBody.abstract,
-            chapterUid: reqBody.chapterUid,
-            range: reqBody.range
-        };
-        sendToNative('thoughtReviewId', url, 'POST', decodePayloadFields(merged));
-        console.log('[WeReadMac] Captured reviewId from /web/review/add: ' + data.reviewId);
-    }
-
-    function processResponse(url, responseBody) {
-        if (!url || url.toLowerCase().indexOf('bookmarklist') === -1) return;
-        var data = tryParseJSON(responseBody);
-        if (!data || !data.updated) return;
-
-        // Extract bookId from URL or first entry
-        var bookId = null;
         try {
-            var match = url.match(/bookId=([^&]+)/);
-            if (match) bookId = decodeURIComponent(match[1]);
-        } catch (e) {}
-        if (!bookId && data.updated.length > 0) bookId = data.updated[0].bookId;
-
-        // Skip if a sync is already in progress for this bookId
-        if (bookId && bookmarkListSyncing[bookId]) {
-            console.log('[WeReadMac] Skipping bookmarkList sync (already in progress): ' + bookId);
-            return;
-        }
-
-        // Mark as syncing, auto-clear after 10 seconds
-        if (bookId) {
-            bookmarkListSyncing[bookId] = true;
-            setTimeout(function() { delete bookmarkListSyncing[bookId]; }, 10000);
-        }
-
-        sendToNative('bookmarkList', url, 'GET', data);
-        console.log('[WeReadMac] Captured bookmarkList: ' + url + ' (' + data.updated.length + ' bookmarks)');
-        // Trigger book info enrichment for bookmarks
-        if (data.updated.length > 0 && data.updated[0].bookId) {
-            fetchBookInfo(data.updated[0].bookId);
+            var response = await origFetch.call(window, infoUrl, { method: 'GET', credentials: 'include' });
+            var info = await readResponse(response);
+            if (!isSuccessJSON(info) || typeof info.title !== 'string' || !info.title.trim()) {
+                delete bookInfoCache[bookId];
+                return;
+            }
+            sendToNative('bookInfo', infoUrl, 'GET', {
+                bookId: bookId,
+                title: info.title,
+                author: info.author || '',
+                cover: info.cover || '',
+                publisher: info.publisher || '',
+                isbn: info.isbn || ''
+            });
+        } catch (e) {
+            delete bookInfoCache[bookId];
         }
     }
 
-    function processRequest(url, method, rawBody) {
-        if (!isWeReadURL(url)) return;
-        method = (method || 'GET').toUpperCase();
-        if (method === 'GET') return;
+    async function fetchChapterInfos(bookId) {
+        if (!bookId || chapterCache[bookId]) return;
+        chapterCache[bookId] = true;
+        var chapterUrl = '/web/book/chapterInfos';
+        try {
+            var response = await origFetch.call(window, chapterUrl, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ bookIds: [bookId], sinces: {}, bookVersions: {} })
+            });
+            var result = await readResponse(response);
+            var book = isSuccessJSON(result) && Array.isArray(result.data) && result.data[0];
+            var chapters = Object.create(null);
+            if (book && Array.isArray(book.updated)) {
+                book.updated.forEach(function(ch) {
+                    if (ch && ch.chapterUid != null && typeof ch.title === 'string' && ch.title.trim()) {
+                        chapters[String(ch.chapterUid)] = ch.title;
+                    }
+                });
+            }
+            if (!Object.keys(chapters).length) {
+                delete chapterCache[bookId];
+                return;
+            }
+            chapterCache[bookId] = chapters;
+            sendToNative('chapterInfos', chapterUrl, 'POST', { bookId: bookId, chapters: chapters });
+        } catch (e) {
+            delete chapterCache[bookId];
+        }
+    }
+
+    function sendAnnotation(type, url, method, body) {
+        var chapters = chapterCache[body.bookId];
+        if (!body.chapterTitle && chapters && chapters[body.chapterUid]) {
+            body.chapterTitle = chapters[body.chapterUid];
+        }
+        sendToNative(type, url, method, body);
+        // Enqueue the annotation before even a very fast metadata response.
+        if (type === 'highlight' || type === 'thought') {
+            fetchBookInfo(body.bookId);
+            fetchChapterInfos(body.bookId);
+        }
+    }
+
+    // Return a callback for a confirmed response, or null for requests we can ignore.
+    function prepareCapture(url, method, rawBody) {
+        if (!isWeReadURL(url)) return null;
+        var path = url.split(/[?#]/, 1)[0].toLowerCase();
+        if (path.includes('bookmarklist')) {
+            return function(data) {
+                var updated = Array.isArray(data.updated) ? data.updated : [];
+                if (!updated.length && !(Array.isArray(data.removed) && data.removed.length)) return;
+                // Each response can carry a different delta, including just removals.
+                sendToNative('bookmarkList', url, method, data);
+                if (updated[0]) fetchBookInfo(updated[0].bookId);
+            };
+        }
+        if (method === 'GET' || method === 'HEAD') return null;
 
         var body = tryParseJSON(rawBody);
-        if (!body) return;
+        if (!body || typeof body !== 'object') return null;
+        var type = classifyMessage(path, method, body);
+        if (!type) return null;
+        body = decodePayloadFields(body);
 
-        var type = classifyMessage(url, method, body);
-        if (type) {
-            sendToNative(type, url, method, decodePayloadFields(body));
-            // Fetch book & chapter info for new captures
-            if (body.bookId && (type === 'highlight' || type === 'thought')) {
-                fetchBookInfo(body.bookId);
-                fetchChapterInfos(body.bookId);
-            }
-        } else {
-            // Log unclassified non-GET requests for debugging
-            console.log('[WeReadMac] Unclassified ' + method + ' request: ' + url, body);
+        // Keep local thought capture independent of the later reviewId assignment.
+        if (type === 'thought' || type === 'updateThought') {
+            sendAnnotation(type, url, method, body);
+            if (type !== 'thought' || !/review.*add/.test(path)) return null;
+            return function(data) {
+                if (!data.reviewId) return;
+                sendToNative('thoughtReviewId', url, method, {
+                    reviewId: String(data.reviewId), bookId: body.bookId, content: body.content
+                });
+            };
         }
+
+        return function(data) {
+            if (type === 'highlight' && data.bookmark && data.bookmark.bookmarkId) {
+                body.bookmarkId = String(data.bookmark.bookmarkId);
+            }
+            sendAnnotation(type, url, method, body);
+        };
     }
 
-    // Patch XMLHttpRequest
+    // Patch XMLHttpRequest. Read the capture for the current send, even if an
+    // aborted XMLHttpRequest was opened again without firing load.
     var origOpen = XMLHttpRequest.prototype.open;
     var origSend = XMLHttpRequest.prototype.send;
 
+    function onLoad() {
+        var capture = this.__wr_capture;
+        this.__wr_capture = null;
+        if (!capture || !isSuccessStatus(this.status)) return;
+        var data;
+        if (this.status === 204 || this.status === 205) {
+            data = {};
+        } else if (this.responseType === 'json') {
+            data = this.response;
+        } else if (!this.responseType || this.responseType === 'text') {
+            data = tryParseJSON(this.responseText);
+        }
+        if (isSuccessJSON(data)) capture(data);
+    }
+
     XMLHttpRequest.prototype.open = function(method, url) {
-        this.__wr_method = method;
-        this.__wr_url = url;
+        this.__wr_method = String(method).toUpperCase();
+        this.__wr_url = String(url);
+        this.__wr_capture = null;
         return origOpen.apply(this, arguments);
     };
 
     XMLHttpRequest.prototype.send = function(data) {
-        processRequest(this.__wr_url || '', this.__wr_method, data);
-        var wrUrl = this.__wr_url || '';
-        var lowerUrl = wrUrl.toLowerCase();
-        // Intercept response for bookmarklist URLs
-        if (lowerUrl.indexOf('bookmarklist') !== -1) {
-            this.addEventListener('load', function() {
-                processResponse(wrUrl, this.responseText);
-            });
-        }
-        // Intercept response for /web/review/add
-        if (lowerUrl.indexOf('/web/review/add') !== -1 || (lowerUrl.indexOf('review') !== -1 && lowerUrl.indexOf('add') !== -1)) {
-            var reqData = data;
-            this.addEventListener('load', function() {
-                processReviewAddResponse(wrUrl, this.responseText, reqData);
-            });
-        }
+        this.__wr_capture = prepareCapture(this.__wr_url || '', this.__wr_method, data);
+        if (this.__wr_capture) this.addEventListener('load', onLoad, { once: true });
         return origSend.apply(this, arguments);
     };
 
-    // Patch fetch — expose original for use by NotesDeleteService
+    // Patch fetch while preserving access to the original implementation.
     var origFetch = window.fetch;
     window.__origFetch = origFetch;
     window.fetch = function(input, init) {
-        var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-        var method = (init && init.method) || 'GET';
+        var url = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
+        var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
         var rawBody = init && init.body;
-        processRequest(url, method, rawBody);
-        var result = origFetch.apply(this, arguments);
-        var lowerFetchUrl = url ? url.toLowerCase() : '';
-        // Intercept response for bookmarklist URLs
-        if (lowerFetchUrl.indexOf('bookmarklist') !== -1) {
-            result = result.then(function(response) {
-                var cloned = response.clone();
-                cloned.json().then(function(data) {
-                    processResponse(url, data);
-                }).catch(function() {});
-                return response;
-            });
+        var capture;
+        if (rawBody == null && input && typeof input.clone === 'function' &&
+            method !== 'GET' && method !== 'HEAD' && isWeReadURL(url)) {
+            // Clone before fetch consumes the original Request stream.
+            try {
+                capture = input.clone().text().then(function(text) {
+                    return prepareCapture(url, method, text);
+                }).catch(function() { return null; });
+            } catch (e) {
+                // Leave a used or locked Request to the page's fetch implementation.
+            }
+        } else {
+            capture = prepareCapture(url, method, rawBody);
         }
-        // Intercept response for /web/review/add
-        if (lowerFetchUrl.indexOf('/web/review/add') !== -1 || (lowerFetchUrl.indexOf('review') !== -1 && lowerFetchUrl.indexOf('add') !== -1)) {
-            result = result.then(function(response) {
-                var cloned = response.clone();
-                cloned.json().then(function(data) {
-                    processReviewAddResponse(url, data, rawBody);
-                }).catch(function() {});
-                return response;
-            });
+
+        var result = origFetch.apply(this, arguments);
+        if (capture) {
+            // Observe a clone without delaying or consuming the page's response.
+            result.then(async function(response) {
+                if (!isSuccessStatus(response.status)) return;
+                var [onSuccess, data] = await Promise.all([capture, readResponse(response.clone())]);
+                if (onSuccess && isSuccessJSON(data)) onSuccess(data);
+            }).catch(function() {});
         }
         return result;
     };

@@ -4,6 +4,15 @@ import os
 final class NotesStore {
     static let shared = NotesStore()
 
+    // Core Data resolves +entity by subclass across all loaded models.
+    private static let sharedModel: NSManagedObjectModel = {
+        guard let modelURL = Bundle.main.url(forResource: "NotesModel", withExtension: "momd"),
+              let model = NSManagedObjectModel(contentsOf: modelURL) else {
+            fatalError("Failed to load NotesModel.xcdatamodeld")
+        }
+        return model
+    }()
+
     private let logger = Logger(subsystem: "com.wereadmac.app", category: "NotesStore")
 
     let container: NSPersistentContainer
@@ -13,11 +22,7 @@ final class NotesStore {
     }
 
     init(inMemory: Bool = false) {
-        guard let modelURL = Bundle.main.url(forResource: "NotesModel", withExtension: "momd"),
-              let model = NSManagedObjectModel(contentsOf: modelURL) else {
-            fatalError("Failed to load NotesModel.xcdatamodeld")
-        }
-        container = NSPersistentContainer(name: "NotesModel", managedObjectModel: model)
+        container = NSPersistentContainer(name: "NotesModel", managedObjectModel: Self.sharedModel)
 
         if inMemory {
             let description = NSPersistentStoreDescription()

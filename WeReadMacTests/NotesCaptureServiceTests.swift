@@ -72,7 +72,7 @@ final class NotesCaptureServiceTests: XCTestCase {
         let expectation = expectation(description: "Styles mapped")
         let styles: [(Int, String)] = [(0, "straight"), (1, "marker"), (2, "wavy"), (99, "straight")]
 
-        for (index, (style, expected)) in styles.enumerated() {
+        for (index, (style, _)) in styles.enumerated() {
             let payload: [String: Any] = [
                 "bookId": "book-style-\(index)",
                 "markText": "text \(index)",
@@ -418,8 +418,8 @@ final class NotesCaptureServiceTests: XCTestCase {
 
     // MARK: - Integration: Book Reuse
 
-    func testMultipleAnnotationsReuseExistingBook() {
-        let expectation = expectation(description: "Book reused")
+    @MainActor
+    func testMultipleAnnotationsReuseExistingBook() async throws {
         let payload1: [String: Any] = [
             "bookId": "shared-book",
             "markText": "highlight one",
@@ -435,21 +435,46 @@ final class NotesCaptureServiceTests: XCTestCase {
         let raw1: [String: Any] = ["type": "highlight", "timestamp": 1775193600000.0, "body": payload1]
         let raw2: [String: Any] = ["type": "thought", "timestamp": 1775193600000.0, "body": payload2]
 
-        // Sequence operations to allow the first to complete before the second
         service.processHighlight(payload: payload1, rawMessage: raw1)
+        service.processThought(payload: payload2, rawMessage: raw2)
+        await service.waitForPendingWrites()
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            self.service.processThought(payload: payload2, rawMessage: raw2)
+        let books = try store.viewContext.fetch(Book.fetchRequest())
+        XCTAssertEqual(books.count, 1)
+        let book = try XCTUnwrap(books.first)
+        XCTAssertEqual(book.bookId, "shared-book")
+        XCTAssertEqual(book.title, "Shared Book")
+        XCTAssertEqual(book.highlights?.count, 1)
+        XCTAssertEqual(book.thoughts?.count, 1)
+    }
 
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-                let bookRequest: NSFetchRequest<Book> = Book.fetchRequest()
-                bookRequest.predicate = NSPredicate(format: "bookId == %@", "shared-book")
-                let books = try? self.store.viewContext.fetch(bookRequest)
-                // Should only have one book, not two
-                XCTAssertEqual(books?.count, 1)
-                expectation.fulfill()
-            }
+    @MainActor
+    func testQueuedCapturesKeepBookChapterAndReviewMetadataWithoutDoubleDecoding() async throws {
+        let text = "YWJjZGVm" // Plaintext at the bridge, also valid Base64 for "abcdef".
+        for index in 0..<12 {
+            service.processHighlight(payload: [
+                "bookId": "book", "chapterUid": 7, "bookmarkId": "h\(index)", "markText": text
+            ], rawMessage: [:])
         }
-        wait(for: [expectation], timeout: 5.0)
+        service.processBookInfo(payload: ["bookId": "book", "title": "Title", "author": "Author"])
+        service.processThought(payload: [
+            "bookId": "book", "chapterUid": 7, "content": text, "abstract": text
+        ], rawMessage: [:])
+        service.processThoughtReviewId(payload: ["bookId": "book", "reviewId": "review", "content": text])
+        service.processChapterInfos(payload: ["bookId": "book", "chapters": ["7": "Chapter"]])
+        await service.waitForPendingWrites()
+
+        let books = try store.viewContext.fetch(Book.fetchRequest())
+        XCTAssertEqual(books.count, 1)
+        XCTAssertEqual(books.first?.title, "Title")
+        XCTAssertEqual(books.first?.author, "Author")
+        let highlights = try store.viewContext.fetch(Highlight.fetchRequest())
+        XCTAssertEqual(highlights.count, 12)
+        XCTAssertTrue(highlights.allSatisfy { $0.text == text && $0.chapterTitle == "Chapter" })
+        let thought = try XCTUnwrap(store.viewContext.fetch(Thought.fetchRequest()).first)
+        XCTAssertEqual(thought.reviewId, "review")
+        XCTAssertEqual(thought.thoughtText, text)
+        XCTAssertEqual(thought.passageText, text)
+        XCTAssertEqual(thought.chapterTitle, "Chapter")
     }
 }
