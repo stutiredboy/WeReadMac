@@ -230,21 +230,24 @@ private struct BookDetailView: View {
                         .foregroundStyle(.secondary)
                     }
                 }
-                HStack(spacing: 10) {
-                    Picker("笔记类型", selection: $filter) {
-                        ForEach(BookNotes.Filter.allCases, id: \.self) { type in
-                            Text(type.rawValue).tag(type)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        Picker("笔记类型", selection: $filter) {
+                            ForEach(BookNotes.Filter.allCases, id: \.self) { type in
+                                Text(type.rawValue).tag(type)
+                            }
                         }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .fixedSize()
+                        NotesSearchField(prompt: "搜索本书笔记或章节", text: $keyword)
+                            .frame(minWidth: 220, maxWidth: .infinity)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
                     if !availableColorStyles.isEmpty {
                         HighlightColorFilterBar(styles: availableColorStyles,
                                                 selectedColorStyle: $selectedColorStyle)
                             .fixedSize()
                     }
-                    NotesSearchField(prompt: "搜索本书笔记或章节", text: $keyword)
                 }
             }
             .padding(.horizontal, 20)
@@ -357,18 +360,8 @@ private struct BookCoverThumbnail: View {
                 .font(.system(size: max(12, width * 0.42), weight: .light))
                 .foregroundStyle(.secondary)
             if let url {
-                AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.15))) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    case .empty, .failure:
-                        Color.clear
-                    @unknown default:
-                        Color.clear
-                    }
-                }
+                // A book can receive a different cover URL while its row stays alive.
+                BookCoverImage(url: url).id(url)
             }
         }
         .frame(width: width, height: height)
@@ -377,5 +370,32 @@ private struct BookCoverThumbnail: View {
             shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
         }
         .accessibilityHidden(true)
+    }
+}
+
+private struct BookCoverImage: View {
+    let url: URL
+    @State private var image: NSImage?
+
+    init(url: URL) {
+        self.url = url
+        _image = State(initialValue: BookCoverImageCache.shared.cachedImage(for: url))
+    }
+
+    var body: some View {
+        if let image {
+            Image(nsImage: image)
+                .resizable()
+                .scaledToFill()
+                .transition(.opacity)
+        } else {
+            Color.clear.task {
+                guard let loaded = await BookCoverImageCache.shared.image(for: url),
+                      !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    image = loaded
+                }
+            }
+        }
     }
 }
